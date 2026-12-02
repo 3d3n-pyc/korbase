@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0a6
 
 ### Added
 
