@@ -6,24 +6,28 @@ import copy
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, Generic, Optional, TypeVar, Union, overload
 
 from korbase._dialect import PG, Dialect
 from korbase._expr import (
     Aggregate,
     Arith,
+    Case,
     Column,
     Expr,
+    Func,
     Order,
     Param,
     ParamCollector,
     RelRef,
+    Scalar,
     Value,
     _numeric_type,
     compile_expr,
 )
 from korbase._ident import KorbaseError, quote_ident
-from korbase._join import Join, JoinPart, check_tables, from_sql, make_join, parts_of, select_names, table_names
+from korbase._join import Join, JoinPart, from_sql, make_join, parts_of, select_names, table_names
 from korbase._meta import TableMeta, table_meta
 
 __all__ = [
@@ -196,6 +200,8 @@ def _cond(current: Optional[Any], expr: Any) -> Any:
     """Return `current` ANDed with `expr`; `expr` must be an expression."""
     if isinstance(expr, Arith):
         raise KorbaseError("an arithmetic expression is not a condition; compare it, e.g. `c.a + c.b > 3`")
+    if isinstance(expr, Scalar):
+        raise KorbaseError("a function or case expression is not a condition; compare it, e.g. `lower(c.a) == 'x'`")
     if not isinstance(expr, Expr):
         raise TypeError(f"where() takes a korbase expression, got {type(expr).__name__}")
     return expr if current is None else current & expr
@@ -256,6 +262,7 @@ class _Ordered(_Filtered[M]):
         self._limit: Optional[Slot] = None
         self._offset: Optional[Slot] = None
         self._joins: tuple[Join, ...] = ()
+        self._distinct = False
 
     def limit(self: _Q, value: Union[Param, int]) -> _Q:
         """Return at most `value` rows."""
@@ -264,6 +271,10 @@ class _Ordered(_Filtered[M]):
     def offset(self: _Q, value: Union[Param, int]) -> _Q:
         """Skip the first `value` rows."""
         return self._replace(_offset=_paging(value))
+
+    def distinct(self: _Q) -> _Q:
+        """Drop duplicate rows from the result (`SELECT DISTINCT`)."""
+        return self._replace(_distinct=True)
 
     @overload
     def columns(self, a: _Item[X1], /) -> SelectColumns[tuple[X1]]: ...
@@ -290,13 +301,13 @@ class _Ordered(_Filtered[M]):
         replaces the list. Use `group_by` and `having` on the result.
         """
         for item in items:
-            if not isinstance(item, (Column, Aggregate, Arith)):
-                raise KorbaseError(f"columns() takes columns, aggregates and arithmetic, got {item!r}")
+            if not isinstance(item, (Column, Aggregate, Arith, Scalar)):
+                raise KorbaseError(f"columns() takes columns, aggregates, arithmetic and functions, got {item!r}")
         new = self._become(SelectColumns)
         return new._replace(_columns=items, _group=(), _having=None)
 
 
-_Item = Union[Column[X1], Aggregate[X1], Arith[X1]]
+_Item = Union[Column[X1], Aggregate[X1], Arith[X1], Scalar[X1]]
 
 
 def _check_orders(orders: tuple[Any, ...], allowed: tuple[type, ...]) -> None:
@@ -314,9 +325,9 @@ class Select(_Ordered[M]):
         super().__init__(model)
         self._loads: tuple[RelRef, ...] = ()
 
-    def order_by(self, *orders: Union[Column[Any], Arith[Any], Order]) -> Select[M]:
+    def order_by(self, *orders: Union[Column[Any], Arith[Any], Scalar[Any], Order]) -> Select[M]:
         """Sort rows, using `col.asc()` or `col.desc()`."""
-        _check_orders(orders, (Column, Arith, Order))
+        _check_orders(orders, (Column, Arith, Scalar, Order))
         return self._replace(_orders=self._orders + tuple(orders))
 
     def load(self, *relations: RelRef) -> Select[M]:
@@ -338,7 +349,7 @@ class Select(_Ordered[M]):
         """Return the `SELECT` statement."""
         t = self._table()
         names = ", ".join(f"{t}.{quote_ident(c.name)}" for c in self._meta.columns)
-        return _finish(self, f"SELECT {names} FROM {t}", ctx)
+        return _finish(self, f"{_select(self)}{names} FROM {t}", ctx)
 
 
 def _start_join(query: Any, model: type[Any], left: bool, on: Any) -> Any:
@@ -352,9 +363,9 @@ def _start_join(query: Any, model: type[Any], left: bool, on: Any) -> Any:
 class SelectJoin(_Ordered[Any], Generic[R]):
     """A `SELECT` over joined tables; runs as tuples of models of type `R`."""
 
-    def order_by(self, *orders: Union[Column[Any], Arith[Any], Order]) -> SelectJoin[R]:
+    def order_by(self, *orders: Union[Column[Any], Arith[Any], Scalar[Any], Order]) -> SelectJoin[R]:
         """Sort rows, using `col.asc()` or `col.desc()`."""
-        _check_orders(orders, (Column, Arith, Order))
+        _check_orders(orders, (Column, Arith, Scalar, Order))
         return self._replace(_orders=self._orders + tuple(orders))
 
     def _add_join(self, model: type[Any], left: bool, on: Any) -> Any:
@@ -377,7 +388,7 @@ class SelectJoin(_Ordered[Any], Generic[R]):
     def _build(self, ctx: ParamCollector) -> str:
         """Return the `SELECT` statement."""
         check_query(self)
-        sql = f"SELECT {select_names(self._meta, self._joins)} FROM {from_sql(self._meta, self._joins, ctx)}"
+        sql = f"{_select(self)}{select_names(self._meta, self._joins)} FROM {from_sql(self._meta, self._joins, ctx)}"
         return _finish(self, sql, ctx)
 
     def _compile_for(self, dialect: Dialect) -> Compiled:
@@ -386,11 +397,39 @@ class SelectJoin(_Ordered[Any], Generic[R]):
         return replace(done, parts=parts_of(self._meta, self._joins))
 
 
+def _select(query: Any) -> str:
+    """Return the start of a `SELECT`, with `DISTINCT` when asked."""
+    return "SELECT DISTINCT " if query._distinct else "SELECT "
+
+
+_CHILDREN = ("left", "right", "inner", "column")
+
+
+def _refs(node: Any) -> list[Column[Any]]:
+    """Return every column used inside an expression, order, aggregate or function."""
+    if isinstance(node, Column):
+        return [node]
+    if isinstance(node, Func):
+        kids: Sequence[Any] = node.args
+    elif isinstance(node, Case):
+        kids = [x for branch in node.branches for x in branch] + [node.else_]
+    else:
+        kids = [getattr(node, name, None) for name in _CHILDREN]
+    found: list[Column[Any]] = []
+    for kid in kids:
+        if kid is not None and not isinstance(kid, (str, int, float)):
+            found += _refs(kid)
+    return found
+
+
 def check_query(query: Any) -> None:
     """Raise `KorbaseError` if filters or orders use a table that is not in the query."""
     nodes = [n for n in (query._where, getattr(query, "_having", None)) if n is not None]
     nodes += list(getattr(query, "_columns", ())) + list(query._orders)
-    check_tables(nodes, table_names(query._meta, query._joins))
+    allowed = table_names(query._meta, query._joins)
+    for col in (c for node in nodes for c in _refs(node)):
+        if col.table.name not in allowed:
+            raise KorbaseError(f"column {col.table.name}.{col.name} is from a table that is not in the query")
 
 
 def _finish(query: Any, sql: str, ctx: ParamCollector, middle: Any = None) -> str:
@@ -417,9 +456,9 @@ class SelectColumns(_Ordered[Any], Generic[R]):
         self._group: tuple[Column[Any], ...] = ()
         self._having: Optional[Expr] = None
 
-    def order_by(self, *orders: Union[Column[Any], Aggregate[Any], Arith[Any], Order]) -> SelectColumns[R]:
+    def order_by(self, *orders: Union[Column[Any], Aggregate[Any], Arith[Any], Scalar[Any], Order]) -> SelectColumns[R]:
         """Sort rows, using columns, aggregates, `.asc()` or `.desc()`."""
-        _check_orders(orders, (Column, Aggregate, Arith, Order))
+        _check_orders(orders, (Column, Aggregate, Arith, Scalar, Order))
         return self._replace(_orders=self._orders + tuple(orders))
 
     def group_by(self, *columns: Column[Any]) -> SelectColumns[R]:
@@ -471,7 +510,7 @@ class SelectColumns(_Ordered[Any], Generic[R]):
         self._validate()
         check_query(self)
         names = ", ".join(compile_expr(c, ctx) for c in self._columns)
-        sql = f"SELECT {names} FROM {from_sql(self._meta, self._joins, ctx)}"
+        sql = f"{_select(self)}{names} FROM {from_sql(self._meta, self._joins, ctx)}"
         return _finish(self, sql, ctx, lambda: self._group_sql(ctx) + self._having_sql(ctx))
 
     def _compile_for(self, dialect: Dialect) -> Compiled:
@@ -481,9 +520,11 @@ class SelectColumns(_Ordered[Any], Generic[R]):
 
 
 def _used_columns(item: Any) -> tuple[Column[Any], ...]:
-    """Return the columns a selected item reads: itself, those of arithmetic, or none."""
+    """Return the columns a selected item reads: itself, those of arithmetic or a function, or none."""
     if isinstance(item, Column):
         return (item,)
+    if isinstance(item, Scalar):
+        return tuple(_refs(item))
     return item.columns if isinstance(item, Arith) else ()
 
 
@@ -493,7 +534,17 @@ def _source(item: Any) -> Optional[Column[Any]]:
         return item
     if isinstance(item, Arith):
         return None
+    if isinstance(item, Scalar):
+        return _typed_source(item.py_type)
     return item.column if item.kind in ("sum", "min", "max") else None
+
+
+def _typed_source(py_type: Any) -> Optional[Column[Any]]:
+    """Return a stand-in column of type `py_type`, so a function result decodes like a column."""
+    if py_type is None:
+        return None
+    meta = SimpleNamespace(name="", columns=(SimpleNamespace(name="", python_type=py_type),))
+    return Column(meta, "")  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
 
 
 class Insert(_Query[M]):
@@ -579,8 +630,8 @@ class Update(_Filtered[M]):
 
     def _check_expr(self, value: Any) -> None:
         """Refuse a column or arithmetic value that reads another table."""
-        if isinstance(value, (Expr, Order)) and not isinstance(value, (Column, Arith)):
-            raise KorbaseError("set() takes plain values, param(), columns or arithmetic")
+        if isinstance(value, (Expr, Order)) and not isinstance(value, (Column, Arith, Scalar)):
+            raise KorbaseError("set() takes plain values, param(), columns, arithmetic or functions")
         for col in _used_columns(value):
             if col.table.name != self._meta.name:
                 raise KorbaseError(f"column {col.name!r} is not a column of {self._meta.name!r}")
