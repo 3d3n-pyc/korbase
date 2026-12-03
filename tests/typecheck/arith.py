@@ -7,6 +7,7 @@ import sys
 from decimal import Decimal
 
 from korbase import Column
+from korbase._expr import Arith  # noqa: F401  (named in assert_type strings)
 
 if sys.version_info >= (3, 11):
     from typing import assert_type

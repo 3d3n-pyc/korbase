@@ -76,6 +76,6 @@ ignore = [
 known-first-party = ["korbase"]
 
 [tool.pyright]
-include = ["korbase"]
+include = ["korbase", "tests/typecheck"]
 pythonVersion = "3.10"
 typeCheckingMode = "standard"

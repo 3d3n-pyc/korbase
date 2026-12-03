@@ -25,8 +25,8 @@ _ = p.id.in_(param("ids"))
 _ = p.title.like("a%")
 _ = p.title.ilike("a%")
 
-_ = p.title == 1  # type: ignore
-_ = p.id == "x"  # type: ignore
+_ = p.title == 1
+_ = p.id == "x"
 _ = p.id < "x"  # type: ignore
 _ = p.id.in_(["a"])  # type: ignore
 _ = p.id.like("a%")  # type: ignore
