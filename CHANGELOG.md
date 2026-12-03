@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Faster SQLite queries. Each connection now has its own worker thread, and a query no longer goes through a thread pool. Row builders are cached per query, and parameters are encoded in one pass. korbase's time over raw `sqlite3` drops by about half for a primary-key lookup, about a quarter for a single insert or a 100-row select, about 15% for an aggregate and about 10% for a 1000-row bulk insert (median of 3 runs, Python 3.14; 3.14t is similar). Postgres is unchanged or slightly faster. No upgrade needed.
+
+### Fixed
+
+- On SQLite, a query cancelled inside a transaction (by a timeout, for example) now rolls back the whole transaction. Later statements and the commit raise `DatabaseError("the transaction was rolled back after a cancelled query")`. Before, the rollback left the block running, and its later writes went through outside any transaction.
+- On SQLite, a cancelled `Database.close()` re-raises the cancellation, and two concurrent `close()` calls both wait for the database to be closed. A connection whose setup fails is closed. Using a closed `Database` raises `DatabaseError`.
+- A `Database` belongs to the event loop that opened it (see `docs/sqlite.md`).
+
 ## 0.1.0a6
 
 ### Added

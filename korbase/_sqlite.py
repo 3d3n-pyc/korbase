@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import queue
 import re
 import sqlite3
 import sys
+import threading
 from collections.abc import AsyncIterator, Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, TypeVar
 
@@ -33,6 +35,12 @@ _MIN_VERSION = (3, 35)
 # `isolation_level` is ignored once its default changes. 3.10/3.11 lack it.
 _CONNECT_KWARGS: dict[str, Any] = {"autocommit": True} if sys.version_info >= (3, 12) else {"isolation_level": None}
 _MEMORY = ":memory:"
+_ABORTED = "the transaction was rolled back after a cancelled query"
+
+
+def _closed_error() -> DatabaseError:
+    """Return the error for a use after `close()`."""
+    return DatabaseError("the database is closed")
 
 
 def _parse_dsn(dsn: str) -> str:
@@ -109,9 +117,22 @@ def _translate(exc: sqlite3.Error) -> DatabaseError:
     return DatabaseError(message)
 
 
+_PLAIN = frozenset({int, str, bytes, type(None)})
+
+
 def _encode(args: Sequence[object]) -> tuple[Any, ...]:
-    """Convert every argument to what SQLite stores."""
-    return tuple(SQLITE.encode_param(a) for a in args)
+    """Convert every argument to what SQLite stores (plain int, str, bytes and None pass as is)."""
+    return tuple(a if type(a) in _PLAIN else SQLITE.encode_param(a) for a in args)
+
+
+def _resolve(fut: asyncio.Future[Any], result: object, exc: BaseException | None) -> None:
+    """Settle `fut` with a job's outcome unless it is already done (loop thread)."""
+    if fut.done():
+        return
+    if exc is not None:
+        fut.set_exception(exc)
+    else:
+        fut.set_result(result)
 
 
 class _SqliteConn:
@@ -121,65 +142,108 @@ class _SqliteConn:
         """Remember the settings; the connection opens on the worker thread."""
         self._path = path
         self._busy = int(busy_timeout_ms)
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="korbase-sqlite")
+        self._jobs: queue.SimpleQueue[tuple[Callable[[], Any], asyncio.AbstractEventLoop, asyncio.Future[Any]]] = (
+            queue.SimpleQueue()
+        )
+        self._thread: threading.Thread | None = None
+        self._stopped = False  # touched by the worker thread only
         self._db: sqlite3.Connection | None = None
         self._depth = 0
+        self._aborted = False  # a cancelled query rolled the open transaction back
+        self._closed: asyncio.Future[None] | None = None  # set once a close() has finished
+
+    def _work(self) -> None:
+        """Worker thread: run queued jobs in order until a job asks to stop."""
+        while True:
+            fn, loop, fut = self._jobs.get()
+            try:
+                result, exc = fn(), None
+            except BaseException as err:
+                result, exc = None, err
+            with contextlib.suppress(RuntimeError):  # the loop is closed: nobody is waiting
+                loop.call_soon_threadsafe(_resolve, fut, result, exc)
+            if self._stopped:
+                return
+
+    def _submit(self, fn: Callable[[], T]) -> asyncio.Future[T]:
+        """Queue `fn` for the worker thread and return the future of its result."""
+        if self._thread is None:
+            raise _closed_error()
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[T] = loop.create_future()
+        self._jobs.put((fn, loop, fut))
+        return fut
 
     async def _run(self, fn: Callable[[], T]) -> T:
         """Run `fn` on this connection's thread; if cancelled, let it finish, then roll back."""
-        fut = asyncio.get_running_loop().run_in_executor(self._executor, fn)
+        if self._aborted:
+            raise DatabaseError(_ABORTED)
+        fut = self._submit(fn)
         try:
-            return await asyncio.shield(fut)
+            return await fut
         except sqlite3.Error as exc:
             raise _translate(exc) from exc
         except asyncio.CancelledError:
-            await self._settle(fut)
-            await self.reset()
+            await self._rollback_after()
             raise
 
     @staticmethod
-    async def _settle(fut: asyncio.Future[Any]) -> None:
-        """Wait until `fut` is done, even if cancelled again meanwhile."""
+    async def _settle(fut: asyncio.Future[Any]) -> bool:
+        """Wait until `fut` is done, even if cancelled meanwhile; return whether it was."""
+        cancelled = False
         while not fut.done():
             try:
                 await asyncio.wait([fut])
             except asyncio.CancelledError:
-                continue
+                cancelled = True
         if not fut.cancelled():
             fut.exception()  # mark as retrieved
+        return cancelled
+
+    async def _rollback_after(self) -> None:
+        """Queue a rollback behind the running job (it cannot be interrupted) and wait for it."""
+        if self._thread is not None:
+            await self._settle(self._submit(self._rollback))
+        if self._depth:
+            self._aborted = True  # the blocks still open must not go on or commit
 
     async def reset(self) -> None:
         """Roll back any open transaction and forget the nesting depth."""
-        if self._db is None or not self._db.in_transaction:
-            self._depth = 0
-            return
-        fut = asyncio.get_running_loop().run_in_executor(self._executor, self._rollback)
-        await self._settle(fut)
+        db = self._db
+        if db is not None and db.in_transaction:
+            await self._rollback_after()
         self._depth = 0
+        self._aborted = False
 
     def _rollback(self) -> None:
         """Roll back the open transaction, if any (worker thread)."""
-        db = self._conn()
-        if db.in_transaction:
-            db.execute("ROLLBACK")
+        if self._db is not None and self._db.in_transaction:
+            self._db.execute("ROLLBACK")
 
     async def open(self) -> None:
-        """Open the database and apply the settings."""
+        """Start the worker thread, open the database and apply the settings."""
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._work, name="korbase-sqlite", daemon=True)
+            self._thread.start()
         await self._run(self._open)
 
     def _open(self) -> None:
         """Open the sqlite3 connection (worker thread)."""
         db = sqlite3.connect(self._path, **_CONNECT_KWARGS)
-        if self._path != _MEMORY:
-            db.execute("PRAGMA journal_mode=WAL")
-        db.execute("PRAGMA foreign_keys=ON")
-        db.execute(f"PRAGMA busy_timeout={self._busy}")
+        try:
+            if self._path != _MEMORY:
+                db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute(f"PRAGMA busy_timeout={self._busy}")
+        except BaseException:
+            db.close()
+            raise
         self._db = db
 
     def _conn(self) -> sqlite3.Connection:
         """Return the open connection (worker thread)."""
         if self._db is None:
-            raise RuntimeError("connection is closed")
+            raise _closed_error()
         return self._db
 
     async def fetch(self, sql: str, args: Sequence[object], builder: RowBuilder[M]) -> list[M]:
@@ -189,8 +253,13 @@ class _SqliteConn:
 
     async def fetchrow(self, sql: str, args: Sequence[object], builder: RowBuilder[M]) -> M | None:
         """Run `sql` and build the first row, or return `None`."""
-        _, rows = await self.fetch_columns(sql, args)
-        return builder(rows[0]) if rows else None
+        bound = _encode(args)
+
+        def work() -> Sequence[object] | None:
+            return self._conn().execute(sql, bound).fetchone()
+
+        row = await self._run(work)
+        return builder(row) if row is not None else None
 
     async def fetch_columns(self, sql: str, args: Sequence[object]) -> tuple[Sequence[str], list[Sequence[object]]]:
         """Run `sql`; return the column names and the rows as tuples."""
@@ -248,6 +317,11 @@ class _SqliteConn:
 
     async def _finish(self, nested: bool, name: str, *, commit: bool) -> None:
         """Commit, release or roll back the current transaction level."""
+        if self._aborted:
+            self._aborted = self._depth > 0
+            if commit:
+                raise DatabaseError(_ABORTED)
+            return
         if nested:
             stmts = [f"RELEASE {name}"] if commit else [f"ROLLBACK TO {name}", f"RELEASE {name}"]
         else:
@@ -261,12 +335,28 @@ class _SqliteConn:
 
         await self._run(work)
 
+    def _shutdown(self) -> None:
+        """Close the sqlite3 connection and tell the worker to exit (worker thread)."""
+        self._stopped = True
+        db, self._db = self._db, None
+        if db is not None:
+            db.close()
+
     async def close(self) -> None:
-        """Close the connection and stop its thread."""
-        if self._db is not None:
-            await self._run(self._db.close)
-            self._db = None
-        self._executor.shutdown(wait=True)
+        """Close the connection and stop its thread. Safe to call twice."""
+        thread = self._thread
+        if thread is None:
+            if self._closed is not None and await self._settle(self._closed):
+                raise asyncio.CancelledError
+            return
+        fut = self._submit(self._shutdown)
+        self._thread = None  # no job may be queued behind the shutdown
+        done = self._closed = fut.get_loop().create_future()
+        cancelled = await self._settle(fut)
+        thread.join()
+        done.set_result(None)
+        if cancelled:
+            raise asyncio.CancelledError
 
 
 class _SqlitePool:
@@ -291,7 +381,8 @@ class _SqlitePool:
             yield conn
         finally:
             try:
-                if conn._db is not None and conn._db.in_transaction:
+                db = conn._db
+                if db is not None and db.in_transaction:
                     await conn.reset()
             finally:
                 self._queue.put_nowait(conn)
