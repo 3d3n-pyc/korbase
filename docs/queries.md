@@ -531,6 +531,106 @@ SELECT DISTINCT "users"."age" FROM "users" ORDER BY "users"."age"
 It works with `columns()`, `order_by()`, `limit()` and joins. On a full model,
 it removes rows that are identical in every column.
 
+## Aliases and self-joins
+
+A table can join to itself: a follow link points from one account to another
+account in the same table. Give the second copy of the model a name with
+`alias()`:
+
+```python
+from korbase import alias, cols, param, select
+
+F = cols(Follow)
+back = alias(Follow, "back")   # a second copy of Follow, named "back" in the SQL
+B = cols(back)                 # its columns: "back"."user_id", "back"."follows_id"
+
+# The ids of the mutual follows of account 1: 1 follows them and they follow 1.
+friends = (
+    select(Follow)
+    .join(back, on=(F.user_id == B.follows_id) & (F.follows_id == B.user_id))
+    .columns(F.follows_id)
+    .where(F.user_id == param("me"))
+)
+rows = await db.run(friends, me=1)   # a list of one-item tuples
+```
+
+- `alias(Model, "name")` gives a second copy of a model under that name.
+  Use letters, digits and `_` in the name.
+- `cols(alias)` gives the columns of that copy, written with its name:
+  `"back"."user_id"`.
+- `join(alias, on=...)` needs `on=`. Leaving it out raises `KorbaseError`.
+- A self-join without an alias is refused: `select(Follow).join(Follow)`
+  raises `KorbaseError`. Two aliases with the same name in one query are
+  refused too.
+- A column of a table that is not in the query is refused. For example,
+  `select(Follow).where(cols(Account).id == 1)` raises `KorbaseError`. Before
+  this change it built SQL that the database rejected. Add the table with
+  `join()`, or move the condition into a subquery.
+
+## Subqueries
+
+A subquery is a `select` written inside another query. Four forms:
+
+| Python | SQL | Used as |
+|---|---|---|
+| `col.in_(query)` | `col IN (SELECT ...)` | a condition |
+| `exists(query)` | `EXISTS (SELECT ...)` | a condition, true when the query gives a row |
+| `~exists(query)` | `NOT EXISTS (SELECT ...)` | a condition |
+| `query.scalar()` | `(SELECT ...)` | one value: a column, a condition, a sort key or a new value in `set()` |
+
+`in_()` and `scalar()` need a query that selects one column. Otherwise
+`KorbaseError` is raised.
+
+```python
+from korbase import cols, count, exists, select
+
+a = cols(Author)
+b = cols(Book)
+
+# Authors who have at least one book. The subquery uses a.id of the outer query.
+with_books = select(Author).where(exists(select(Book).where(b.author_id == a.id)))
+
+# Books of the authors named Ada.
+ada_books = select(Book).where(b.author_id.in_(select(Author).columns(a.id).where(a.name == "Ada")))
+
+# Each author with the number of books: one value per row.
+books = select(Book).columns(count()).where(b.author_id == a.id).scalar()
+per_author = await db.run(select(Author).columns(a.name, books))   # [("Ada", 3), ...]
+```
+
+```sql
+SELECT "authors"."name", (SELECT count(*) FROM "books" WHERE "books"."author_id" = "authors"."id") FROM "authors"
+```
+
+A subquery that uses a column of the outer query is correlated, as `a.id`
+above. It can go in `columns()`, `where()`, `order_by()`, `update().set()`
+and `delete().where()`. A `param()` inside a subquery is numbered with the
+other parameters, and you pass it to `db.run()` as usual.
+
+### Keep the newest N rows
+
+Delete every notification except the five newest:
+
+```python
+from korbase import cols, delete, select
+
+N = cols(Notification)
+newest = select(Notification).columns(N.id).order_by(N.created.desc(), N.id.desc()).limit(5)
+removed = await db.run(delete(Notification).where(~N.id.in_(newest)))   # a count
+```
+
+This is safe because `id` is a primary key and is never NULL. For a column
+that can be NULL, read the warning below first.
+
+### Care with NULL
+
+- `~col.in_(query)` is `NOT IN`. If the subquery gives one NULL, `NOT IN` is
+  never true, so the query returns no row at all. Prefer `~exists(...)` with a
+  condition that links the tables, which has no such trap.
+- `scalar()` gives `None` when the subquery returns no row or a NULL, such as
+  `max()` of an empty table. Use `coalesce()` for a default:
+  `coalesce(books, 0)`.
+
 ## Upsert
 
 An upsert inserts a row, or updates the existing one on a conflict. Like an
