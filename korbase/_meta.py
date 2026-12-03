@@ -125,9 +125,39 @@ def _literal_ok(value: Any) -> bool:
     return isinstance(value, int)
 
 
+_EXPR_RE = re.compile(r"(lower|upper)\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)", re.IGNORECASE)
+_BAD_ENTRY_CHARS = frozenset("();'\"`\\\0")
+
+
+def split_index_entry(entry: str) -> tuple[str | None, str]:
+    """Split an index entry into `(function, column)`.
+
+    `"lower(email)"` gives `("lower", "email")`; a plain column gives `(None, "email")`.
+    """
+    match = _EXPR_RE.fullmatch(entry)
+    if match is None:
+        return None, entry
+    return match.group(1).lower(), match.group(2)
+
+
+def _normalize_entry(entry: str) -> str:
+    """Return the entry in its normal form; raise `KorbaseError` if it is not a column or `lower`/`upper` of one."""
+    if not isinstance(entry, str):
+        raise KorbaseError(f"invalid Index entry: {entry!r}")
+    func, col = split_index_entry(entry)
+    if func is not None:
+        return f"{func}({col})"
+    if _BAD_ENTRY_CHARS.intersection(entry):
+        raise KorbaseError(f"invalid Index entry {entry!r}: only a column, lower(column) or upper(column)")
+    return entry
+
+
 @dataclass(frozen=True)
 class Index:
     """An index over one or more columns of the table.
+
+    An entry is a column name, or `lower(column)` / `upper(column)` for an
+    expression index (no other function is accepted).
 
     `where` makes it a partial index: a raw SQL predicate, written as is
     after `WHERE`. It must come from trusted code, never from user input.
@@ -142,7 +172,7 @@ class Index:
         """Build an index on `columns`; raise `KorbaseError` if `where` is not a plain predicate."""
         if where is not None and (not isinstance(where, str) or not where.strip() or ";" in where or "\0" in where):
             raise KorbaseError(f"invalid Index where: {where!r}")
-        object.__setattr__(self, "columns", tuple(columns))
+        object.__setattr__(self, "columns", tuple(_normalize_entry(c) for c in columns))
         object.__setattr__(self, "unique", unique)
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "where", where)
@@ -335,7 +365,8 @@ def constraint_name(table: str, kind: str, cols: tuple[str, ...] | list[str] = (
     `kind` is `pkey`, `fkey`, `key` or `idx`. Raises `KorbaseError` if the
     name is longer than 63 bytes.
     """
-    name = f"{table}_pkey" if kind == "pkey" else f"{table}_{'_'.join(cols)}_{kind}"
+    parts = ["_".join(f for f in split_index_entry(c) if f) for c in cols]
+    name = f"{table}_pkey" if kind == "pkey" else f"{table}_{'_'.join(parts)}_{kind}"
     return validate_ident(name)
 
 
@@ -368,7 +399,8 @@ def _check(
     for index in indexes:
         if not index.columns:
             raise KorbaseError("an Index needs at least one column")
-        for col in index.columns:
+        for entry in index.columns:
+            col = split_index_entry(entry)[1]
             if col not in known:
                 raise KorbaseError(f"Index uses unknown column {col!r}")
         if index.name is not None:

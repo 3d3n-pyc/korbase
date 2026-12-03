@@ -13,7 +13,7 @@ from typing import Any
 from korbase._backend import Conn
 from korbase._dialect import PG, Dialect
 from korbase._ident import KorbaseError, quote_ident
-from korbase._meta import ColumnMeta, Default, TableMeta, constraint_name, table_meta
+from korbase._meta import ColumnMeta, Default, TableMeta, constraint_name, split_index_entry, table_meta
 
 __all__ = ["sql_type", "render_literal", "create_table_sql", "create_all_sql", "create_all"]
 
@@ -131,6 +131,15 @@ def _fk_sql(meta: TableMeta, col: ColumnMeta) -> str:
     return f"ALTER TABLE {quote_ident(meta.name)} ADD {_fk_def(meta, col)}"
 
 
+def _index_target(entries: typing.Iterable[str]) -> str:
+    """Return the column list of an index, with `lower("col")` for expression entries."""
+    out = []
+    for entry in entries:
+        func, col = split_index_entry(entry)
+        out.append(quote_ident(col) if func is None else f"{func}({quote_ident(col)})")
+    return ", ".join(out)
+
+
 def _index_sql(meta: TableMeta) -> list[str]:
     """Return the `CREATE INDEX` statements of a table."""
     out = []
@@ -138,7 +147,7 @@ def _index_sql(meta: TableMeta) -> list[str]:
         name = idx.name or constraint_name(meta.name, "idx", idx.columns)
         unique = "UNIQUE " if idx.unique else ""
         where = f" WHERE {idx.where}" if idx.where else ""
-        target = f"{quote_ident(name)} ON {quote_ident(meta.name)} ({_cols(idx.columns)})"
+        target = f"{quote_ident(name)} ON {quote_ident(meta.name)} ({_index_target(idx.columns)})"
         out.append(f"CREATE {unique}INDEX {target}{where}")
     return out
 
