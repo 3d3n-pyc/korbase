@@ -47,6 +47,8 @@ __all__ = [
 
 T = TypeVar("T")
 M = TypeVar("M")
+T1 = TypeVar("T1")
+T2 = TypeVar("T2")
 T_co = TypeVar("T_co", covariant=True)
 N1 = TypeVar("N1", bound=None)  # carries a `None` (Optional) from the left operand
 N2 = TypeVar("N2", bound=None)  # carries a `None` (Optional) from the right operand
@@ -206,10 +208,23 @@ def _numeric_type(column: Column[Any]) -> Any:
     return None
 
 
+def _scalar_number(node: Scalar[Any]) -> Any:
+    """Return a scalar's number type (`None` when unknown); refuse a non-number scalar."""
+    if node.py_type is None:
+        return None
+    tp = _unwrap_number(node.py_type)
+    if tp not in _NUMBERS:
+        name = getattr(tp, "__name__", str(tp))
+        raise KorbaseError(f"{type(node).__name__} gives {name}, not a number: it cannot be used in arithmetic")
+    return tp
+
+
 def _operand_type(node: Any) -> Any:
     """Return the number type of an arithmetic operand, `None` when unknown."""
     if isinstance(node, Column):
         return _numeric_type(node)
+    if isinstance(node, Scalar):
+        return _scalar_number(node)
     if isinstance(node, Arith):
         return node.py_type
     if isinstance(node, Expr):
@@ -256,7 +271,7 @@ def _arith_sql(node: Any, ctx: ParamCollector, other: Any = None) -> str:
 
     `other` is the number type of the operand on the other side.
     """
-    if isinstance(node, Column) and ctx.dialect.name == "sqlite" and _numeric_type(node) is Decimal:
+    if ctx.dialect.name == "sqlite" and isinstance(node, Column | Scalar) and _operand_type(node) is Decimal:
         raise KorbaseError(_SQLITE_DECIMAL)
     if isinstance(node, Expr):
         return node.compile(ctx)
@@ -598,7 +613,7 @@ _FUNC_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SQLITE_NOW = "strftime('%Y-%m-%dT%H:%M:%f000+00:00', 'now')"
 
 
-class Scalar(_Comparable[T]):
+class Scalar(_Comparable[T], _ArithOps[T]):
     """A SQL expression that gives one value of Python type `T`, such as `lower(col)`.
 
     It can be compared, matched with `like`, tested with `is_null` and `in_`,
@@ -670,6 +685,12 @@ def func(name: str, *args: Any, type: type[T] | None = None) -> Scalar[T]:  # no
     return Func(name, args, type)
 
 
+@overload
+def coalesce(a: Column[T1] | Scalar[T1], b: Column[T2] | Scalar[T2], /) -> Scalar[T1 | T2]: ...
+@overload
+def coalesce(a: Column[T | None] | Scalar[T | None], b: T, /) -> Scalar[T]: ...
+@overload
+def coalesce(a: Column[T] | Scalar[T], b: T, /) -> Scalar[T]: ...
 def coalesce(*args: Any) -> Scalar[Any]:
     """SQL `coalesce(a, b, ...)`: the first argument that is not null.
 
