@@ -7,6 +7,7 @@ from typing import Any, overload
 
 from korbase import Aliased, Column, RelRef
 from korbase import cols as _cols
+from korbase import excluded as _excluded
 from gen_models import Author, Post
 
 
@@ -36,6 +37,10 @@ def cols(model: Aliased[Author]) -> AuthorColumns: ...
 
 
 @overload
+def excluded(model: type[Author]) -> AuthorColumns: ...
+
+
+@overload
 def cols(model: type[Post]) -> PostColumns: ...
 
 
@@ -43,6 +48,15 @@ def cols(model: type[Post]) -> PostColumns: ...
 def cols(model: Aliased[Post]) -> PostColumns: ...
 
 
+@overload
+def excluded(model: type[Post]) -> PostColumns: ...
+
+
 def cols(model: Any) -> Any:
     """Return the columns of `model`."""
     return _cols(model)
+
+
+def excluded(model: Any) -> Any:
+    """Return the columns of the row an upsert tried to insert."""
+    return _excluded(model)

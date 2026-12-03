@@ -627,10 +627,10 @@ class Insert(_Query[M]):
             return f"INSERT INTO {self._table()} DEFAULT VALUES" + self._tail()
         names = ", ".join(quote_ident(k) for k in row)
         groups = ", ".join("(" + ", ".join(ctx.add(v) for v in r.values()) + ")" for r in self._rows or [row])
-        sql = f"INSERT INTO {self._table()} ({names}) VALUES {groups}" + self._conflict_sql()
+        sql = f"INSERT INTO {self._table()} ({names}) VALUES {groups}" + self._conflict_sql(ctx)
         return sql + self._tail()
 
-    def _conflict_sql(self) -> str:
+    def _conflict_sql(self, ctx: ParamCollector) -> str:
         """Return the `ON CONFLICT` clause; empty for a plain insert."""
         return ""
 
@@ -646,31 +646,7 @@ class Update(_Filtered[M]):
 
     def set(self, **values: Any) -> Update[M]:
         """Set columns; plain values become anonymous slots."""
-        self._check_columns(values)
-        for name, value in values.items():
-            self._check_expr(value)
-            if isinstance(value, Arith):
-                self._check_arith_type(name, value)
-        plain = _slots({k: v for k, v in values.items() if not isinstance(v, Expr)})
-        return self._replace(_set={**self._set, **{k: plain.get(k, v) for k, v in values.items()}})
-
-    def _check_expr(self, value: Any) -> None:
-        """Refuse a column or arithmetic value that reads another table."""
-        if isinstance(value, (Expr, Order)) and not isinstance(value, (Column, Arith, Scalar)):
-            raise KorbaseError("set() takes plain values, param(), columns, arithmetic or functions")
-        for col in _used_columns(value):
-            if col.table.name != self._meta.name:
-                raise KorbaseError(f"column {col.name!r} is not a column of {self._meta.name!r}")
-
-    def _check_arith_type(self, name: str, value: Arith[Any]) -> None:
-        """Refuse arithmetic whose result type is wider than column `name`."""
-        target = _numeric_type(Column(self._meta, name))
-        got = value.py_type
-        if got is None:
-            raise KorbaseError(f"cannot check the type of the expression set on {name!r}: use a matching expression")
-        allowed = {int: (int,), float: (int, float), Decimal: (int, Decimal)}[target]
-        if got not in allowed:
-            raise KorbaseError(f"column {name!r} is {target.__name__}: it cannot be set to a {got.__name__} expression")
+        return self._replace(_set={**self._set, **_set_slots(self, values)})
 
     def all_rows(self) -> Update[M]:
         """Allow the update to touch every row."""
@@ -689,6 +665,38 @@ class Update(_Filtered[M]):
         ctx.visible = frozenset((self._meta.name,))
         sets = ", ".join(f"{quote_ident(k)} = {_set_sql(v, ctx)}" for k, v in self._set.items())
         return f"UPDATE {self._table()} SET {sets}" + _where(self, ctx) + self._tail()
+
+
+def _set_slots(query: Any, values: dict[str, Any]) -> dict[str, Slot]:
+    """Check the `set()` values of `query` and return them as slots."""
+    meta = query._meta
+    query._check_columns(values)
+    for name, value in values.items():
+        _check_set_expr(meta, value)
+        if isinstance(value, Arith):
+            _check_arith_type(meta, name, value)
+    plain: dict[str, Any] = _slots({k: v for k, v in values.items() if not isinstance(v, Expr)})
+    return {k: plain.get(k, v) for k, v in values.items()}
+
+
+def _check_set_expr(meta: TableMeta, value: Any) -> None:
+    """Refuse a column or arithmetic value that reads another table."""
+    if isinstance(value, (Expr, Order)) and not isinstance(value, (Column, Arith, Scalar)):
+        raise KorbaseError("set() takes plain values, param(), columns, arithmetic or functions")
+    for col in _used_columns(value):
+        if col.table.name != meta.name:
+            raise KorbaseError(f"column {col.name!r} is not a column of {meta.name!r}")
+
+
+def _check_arith_type(meta: TableMeta, name: str, value: Arith[Any]) -> None:
+    """Refuse arithmetic whose result type is wider than column `name`."""
+    target = _numeric_type(Column(meta, name))
+    got = value.py_type
+    if got is None:
+        raise KorbaseError(f"cannot check the type of the expression set on {name!r}: use a matching expression")
+    allowed = {int: (int,), float: (int, float), Decimal: (int, Decimal)}[target]
+    if got not in allowed:
+        raise KorbaseError(f"column {name!r} is {target.__name__}: it cannot be set to a {got.__name__} expression")
 
 
 def _set_sql(value: Any, ctx: ParamCollector) -> str:
@@ -739,11 +747,23 @@ class Upsert(Insert[M]):
         """Start with no conflict columns."""
         super().__init__(model)
         self._conflict: tuple[str, ...] = ()
+        self._set: Optional[dict[str, Slot]] = None
 
     def on_conflict(self, *columns: str) -> Upsert[M]:
         """Name the columns whose clash turns the insert into an update."""
         self._check_columns(columns)
         return self._replace(_conflict=tuple(columns))
+
+    def set(self, **values: Any) -> Upsert[M]:
+        """Choose what a clash updates, instead of every inserted column.
+
+        Values may be plain values, `param()`, columns of this table, columns of
+        the row that failed to insert (`excluded(Model).col`), arithmetic or
+        functions of those.
+        """
+        if not values:
+            raise KorbaseError("set() needs at least one column")
+        return self._replace(_set=_set_slots(self, values))
 
     def _check_repeats(self) -> None:
         """Raise `KorbaseError` if two rows hold the same conflict-key values."""
@@ -760,17 +780,25 @@ class Upsert(Insert[M]):
             except TypeError:
                 return
 
-    def _conflict_sql(self) -> str:
+    def _conflict_sql(self, ctx: ParamCollector) -> str:
         """Return the `ON CONFLICT ... DO UPDATE` clause."""
         if not self._conflict:
             raise KorbaseError("upsert needs .on_conflict(...)")
         self._check_repeats()
+        if self._set is not None:
+            return self._set_sql_clause(ctx)
         skip = set(self._conflict) | set(self._meta.pk)
         keys = [k for k in self._row() if k not in skip]
         cl = ", ".join(quote_ident(c) for c in self._conflict)
         if not keys:
             return f" ON CONFLICT ({cl}) DO NOTHING"
         sets = ", ".join(f"{quote_ident(k)} = EXCLUDED.{quote_ident(k)}" for k in keys)
+        return f" ON CONFLICT ({cl}) DO UPDATE SET {sets}"
+
+    def _set_sql_clause(self, ctx: ParamCollector) -> str:
+        """Return the `ON CONFLICT ... DO UPDATE SET` clause of `.set(...)`."""
+        cl = ", ".join(quote_ident(c) for c in self._conflict)
+        sets = ", ".join(f"{quote_ident(k)} = {_set_sql(v, ctx)}" for k, v in (self._set or {}).items())
         return f" ON CONFLICT ({cl}) DO UPDATE SET {sets}"
 
 

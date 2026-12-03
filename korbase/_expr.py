@@ -46,6 +46,7 @@ __all__ = [
     "length",
     "now",
     "cols",
+    "excluded",
     "alias",
     "Aliased",
     "compile_expr",
@@ -1052,6 +1053,20 @@ def cols(model: Any) -> Cols[Any]:
     found = _COLS.get(model)
     if found is None:
         found = _COLS[model] = Cols(table_meta(model))
+    return found
+
+
+_EXCLUDED: dict[type, Cols[Any]] = {}
+
+
+def excluded(model: Any) -> Cols[Any]:
+    """Return the columns of the row an upsert tried to insert, for `.set(...)`.
+
+    They are written `"excluded"."col"`, typed like `cols(model)`.
+    """
+    found = _EXCLUDED.get(model)
+    if found is None:
+        found = _EXCLUDED[model] = Cols(table_meta(model), "excluded")
     return found
 
 
