@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from korbase import Database, UniqueViolation
+from korbase import Database, DatabaseError, UniqueViolation
+from korbase._sqlite import _SqliteConn
 
 _SLOW = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3000000) SELECT count(*) FROM c"
 
@@ -210,3 +212,123 @@ async def _responsive(tmp_path: Path) -> None:
         hb.cancel()
     assert len(gaps) > 5
     assert max(gaps) < 0.2
+
+
+def test_cancel_in_transaction_aborts_it(tmp_path: Path) -> None:
+    asyncio.run(_abort_after_cancel(tmp_path))
+
+
+async def _abort_after_cancel(tmp_path: Path) -> None:
+    """After a cancelled query, the block cannot go on or commit; the pool recovers."""
+    async with await _open(tmp_path / "a.db") as db:
+        with pytest.raises(DatabaseError, match="rolled back"):
+            async with db.transaction() as tx:
+                await tx.execute("INSERT INTO t (who) VALUES ('first')")
+                with pytest.raises(TimeoutError):
+                    async with asyncio.timeout(0.05):
+                        await tx.fetch(_SLOW)
+                with pytest.raises(DatabaseError, match="rolled back"):
+                    await tx.execute("INSERT INTO t (who) VALUES ('second')")
+        assert await _count(db) == 0
+        await db.execute("INSERT INTO t (who) VALUES ('ok')")
+        assert await _count(db) == 1
+
+
+def test_cancel_in_savepoint_aborts_all(tmp_path: Path) -> None:
+    asyncio.run(_abort_savepoint(tmp_path))
+
+
+async def _abort_savepoint(tmp_path: Path) -> None:
+    """The abort covers the whole transaction, and the original error wins on exit."""
+    async with await _open(tmp_path / "a.db") as db:
+        with pytest.raises(ZeroDivisionError):
+            async with db.transaction() as tx:
+                await tx.execute("INSERT INTO t (who) VALUES ('first')")
+                with pytest.raises(DatabaseError):
+                    async with tx.transaction() as inner:
+                        with pytest.raises(TimeoutError):
+                            async with asyncio.timeout(0.05):
+                                await inner.fetch(_SLOW)
+                        await inner.fetch("SELECT 1")
+                with pytest.raises(DatabaseError):
+                    await tx.fetch("SELECT 1")
+                raise ZeroDivisionError
+        assert await _count(db) == 0
+        async with db.transaction() as tx:
+            await tx.execute("INSERT INTO t (who) VALUES ('next')")
+        assert await _count(db) == 1
+
+
+def test_numpy_like_param_is_not_none_checked() -> None:
+    """A param whose `==` is ambiguous does not break the None check."""
+
+    class Arrayish:
+        def __eq__(self, other: object) -> bool:  # type: ignore[override]
+            raise ValueError("truth value is ambiguous")
+
+        __hash__ = None  # type: ignore[assignment]
+
+    from korbase._db import _args
+
+    class Fake:
+        names = frozenset({"a"})
+        eq_names = ("a",)
+        arith = ()
+        slots = ()
+
+    assert _args(Fake(), {"a": Arrayish()}) == []  # type: ignore[arg-type]
+
+
+def test_close_cancelled_and_concurrent(tmp_path: Path) -> None:
+    asyncio.run(_close_cancelled(tmp_path))
+
+
+async def _close_cancelled(tmp_path: Path) -> None:
+    """A cancelled close() re-raises after the join; a second close() waits for the first."""
+    db = await _open(tmp_path / "a.db")
+    slow = asyncio.ensure_future(db.fetch(_SLOW))
+    await asyncio.sleep(0.05)
+    first = asyncio.ensure_future(db.close())
+    await asyncio.sleep(0)
+    second = asyncio.ensure_future(db.close())
+    await asyncio.sleep(0.01)
+    assert not second.done()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await second
+    assert _threads() == []
+    await asyncio.wait({slow}, timeout=5)
+    if not slow.cancelled():
+        slow.exception()
+
+
+def test_use_after_close_is_a_database_error(tmp_path: Path) -> None:
+    asyncio.run(_use_after_close(tmp_path))
+
+
+async def _use_after_close(tmp_path: Path) -> None:
+    """A closed connection raises DatabaseError, not RuntimeError."""
+    db = await _open(tmp_path / "a.db")
+    await db.close()
+    with pytest.raises(DatabaseError, match="closed"):
+        await db.fetch("SELECT 1")
+
+
+def test_open_failure_closes_the_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failing PRAGMA closes the sqlite3 connection before the error goes up."""
+    closed: list[bool] = []
+
+    class Broken:
+        def execute(self, sql: str) -> None:
+            raise sqlite3.OperationalError("boom")
+
+        def close(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: Broken())
+    conn = _SqliteConn(":memory:", 5000)
+    with pytest.raises(sqlite3.OperationalError):
+        conn._open()
+    assert closed == [True]
+    assert conn._db is None

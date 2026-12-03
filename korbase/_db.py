@@ -45,7 +45,7 @@ def _args(compiled: Compiled, params: dict[str, Any]) -> list[Any]:
     names = compiled.names
     if params.keys() != names:
         _name_error(names, params)
-    if None in params.values() and compiled.eq_names:
+    if compiled.eq_names and any(params[n] is None for n in compiled.eq_names):
         _reject_null_eq(compiled, params)
     for name, allowed in compiled.arith:
         _check_arith_param(name, params[name], allowed)
