@@ -368,3 +368,34 @@ def test_sqlite_json_round_trip(backend_dsn: str) -> None:
         assert raw == ('{"k":[1,null],"n":{"x":"\\u00e9"}}', '["a","b"]')
 
     with_db(body, backend_dsn)
+
+
+def test_row_builder_cache(backend_dsn: str) -> None:
+    async def body(db: Database) -> None:
+        await db.run(insert(User).values(id=1, name="a"))
+        await db.run(insert(User).values(id=2, name="b"))
+        q = select(User).where(id=param("i"))
+        assert await db.first(q, i=1) == User(1, "a")
+        assert await db.first(q, i=2) == User(2, "b")
+        assert await db.first(q, i=1) == User(1, "a")
+        assert len(q._builders) == 1
+        child = q.where(name="a")
+        assert child._builders == {}
+        assert await db.first(child, i=1) == User(1, "a")
+        assert child._builders is not q._builders
+        assert len(q._builders) == 1
+
+    with_db(body, backend_dsn)
+
+
+def test_row_builder_cache_validate_flag(backend_dsn: str) -> None:
+    async def body(db: Database) -> None:
+        await db.run(insert(User).values(id=1, name="a"))
+        q = select(User)
+        await db.run(q)
+        async with await Database.connect(backend_dsn, validate=True) as checked:
+            await checked.run(q)
+        assert len({validate for _, validate in q._builders}) == 2
+        assert len(set(map(id, q._builders.values()))) == 2
+
+    with_db(body, backend_dsn)

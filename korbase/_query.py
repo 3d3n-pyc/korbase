@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Generic, Optional, TypeVar, Union, overload
 
@@ -76,6 +76,14 @@ class Compiled:
     outputs: tuple[Optional[Column[Any]], ...] = ()
     parts: tuple[JoinPart, ...] = ()
     arith: tuple[tuple[str, tuple[type, ...]], ...] = ()
+    names: frozenset[str] = field(init=False, repr=False, compare=False)
+    eq_names: tuple[str, ...] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        """Precompute the param names and the ones compared with `==`, `!=` or `in_()`."""
+        params = [s for s in self.slots if isinstance(s, Param)]
+        object.__setattr__(self, "names", frozenset(s.name for s in params))
+        object.__setattr__(self, "eq_names", tuple(s.name for s in params if s.eq))
 
 
 class _Query(Generic[M]):
@@ -93,6 +101,7 @@ class _Query(Generic[M]):
         self._meta: TableMeta = table_meta(model)
         self._compiled: Optional[Compiled] = None
         self._compiled_alt: Optional[tuple[Dialect, Compiled]] = None
+        self._builders: dict[tuple[str, bool], Any] = {}
 
     def _replace(self: _Q, **changes: Any) -> _Q:
         """Return a copy with `changes` applied and no memoised result."""
@@ -101,6 +110,7 @@ class _Query(Generic[M]):
             setattr(new, key, value)
         new._compiled = None
         new._compiled_alt = None
+        new._builders = {}
         return new
 
     def _become(self, cls: Any) -> Any:
@@ -109,6 +119,7 @@ class _Query(Generic[M]):
         new.__dict__.update(self.__dict__)
         new._compiled = None
         new._compiled_alt = None
+        new._builders = {}
         return new
 
     def _build(self, ctx: ParamCollector) -> str:

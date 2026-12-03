@@ -42,18 +42,22 @@ Count = Union[Update[M], Delete[M]]
 
 def _args(compiled: Compiled, params: dict[str, Any]) -> list[Any]:
     """Map `params` to the positional arguments of `compiled`."""
-    names = {s.name for s in compiled.slots if isinstance(s, Param)}
-    missing = sorted(names - params.keys())
-    extra = sorted(params.keys() - names)
-    if missing:
-        raise KorbaseError(f"missing params: {', '.join(missing)}")
-    if extra:
-        raise KorbaseError(f"unexpected params: {', '.join(extra)}")
-    if any(v is None for v in params.values()):
+    names = compiled.names
+    if params.keys() != names:
+        _name_error(names, params)
+    if None in params.values() and compiled.eq_names:
         _reject_null_eq(compiled, params)
     for name, allowed in compiled.arith:
         _check_arith_param(name, params[name], allowed)
     return [params[s.name] if isinstance(s, Param) else s.value for s in compiled.slots]
+
+
+def _name_error(names: frozenset[str], params: dict[str, Any]) -> None:
+    """Raise `KorbaseError` for the missing or the unexpected params."""
+    missing = sorted(names - params.keys())
+    if missing:
+        raise KorbaseError(f"missing params: {', '.join(missing)}")
+    raise KorbaseError(f"unexpected params: {', '.join(sorted(params.keys() - names))}")
 
 
 def _check_arith_param(name: str, value: Any, allowed: tuple[type, ...]) -> None:
@@ -68,16 +72,25 @@ def _check_arith_param(name: str, value: Any, allowed: tuple[type, ...]) -> None
 
 def _reject_null_eq(compiled: Compiled, params: dict[str, Any]) -> None:
     """Raise if a `None` param is compared with `==`, `!=` or `.in_()`, which never match NULL."""
-    for s in compiled.slots:
-        if isinstance(s, Param) and s.eq and params[s.name] is None:
+    for name in compiled.eq_names:
+        if params[name] is None:
             raise KorbaseError(
-                f"param {s.name!r} is None but is compared with ==, != or in_(), which never match NULL: "
+                f"param {name!r} is None but is compared with ==, != or in_(), which never match NULL: "
                 "use .is_null() or .where(column=None)"
             )
 
 
 def _row_builder(query: _Query[Any], validate: bool, dialect: Dialect) -> Any:
-    """Return the row builder for the columns of the query's model."""
+    """Return the row builder of `query`, built once per dialect and validate flag."""
+    key = (dialect.name, validate)
+    builder = query._builders.get(key)
+    if builder is None:
+        builder = query._builders[key] = _make_builder(query, validate, dialect)
+    return builder
+
+
+def _make_builder(query: _Query[Any], validate: bool, dialect: Dialect) -> Any:
+    """Build the row builder for the columns of the query's model."""
     if isinstance(query, SelectColumns):
         return tuple_builder(query._columns, query.compile(dialect).outputs, dialect)
     if isinstance(query, SelectJoin):

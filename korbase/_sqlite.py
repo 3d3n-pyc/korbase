@@ -109,9 +109,12 @@ def _translate(exc: sqlite3.Error) -> DatabaseError:
     return DatabaseError(message)
 
 
+_PLAIN = frozenset({int, str, bytes, type(None)})
+
+
 def _encode(args: Sequence[object]) -> tuple[Any, ...]:
-    """Convert every argument to what SQLite stores."""
-    return tuple(SQLITE.encode_param(a) for a in args)
+    """Convert every argument to what SQLite stores (plain int, str, bytes and None pass as is)."""
+    return tuple(a if type(a) in _PLAIN else SQLITE.encode_param(a) for a in args)
 
 
 class _SqliteConn:
@@ -189,8 +192,13 @@ class _SqliteConn:
 
     async def fetchrow(self, sql: str, args: Sequence[object], builder: RowBuilder[M]) -> M | None:
         """Run `sql` and build the first row, or return `None`."""
-        _, rows = await self.fetch_columns(sql, args)
-        return builder(rows[0]) if rows else None
+        bound = _encode(args)
+
+        def work() -> Sequence[object] | None:
+            return self._conn().execute(sql, bound).fetchone()
+
+        row = await self._run(work)
+        return builder(row) if row is not None else None
 
     async def fetch_columns(self, sql: str, args: Sequence[object]) -> tuple[Sequence[str], list[Sequence[object]]]:
         """Run `sql`; return the column names and the rows as tuples."""
