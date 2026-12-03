@@ -667,6 +667,60 @@ The same rules apply. One more: two rows with the same conflict key (here,
 the same `id`) raise `KorbaseError`, because the database could not tell
 which one should win.
 
+### Set the columns a clash updates
+
+By default a clash writes every inserted column. `.set(...)` names the columns
+that a clash updates instead, and the others keep their stored value. A value
+can be a plain value, `param()`, a column of this table, or arithmetic or a
+function of those. `excluded(User)` is the row that failed to insert:
+`excluded(User).age` is the new age, and `cols(User).age` is the stored one.
+
+```python
+from korbase import coalesce, excluded
+
+c, e = cols(User), excluded(User)
+# Update only age, and keep the stored age when the new one is NULL
+[user] = await db.run(upsert(User).values(id=1, name="Ada").on_conflict("id").set(age=coalesce(e.age, c.age)))
+```
+
+A counter adds the new value to the stored one. For a `Page` model with a
+`views` column:
+
+```python
+c, e = cols(Page), excluded(Page)
+await db.run(upsert(Page).values(id=1, views=1).on_conflict("id").set(views=c.views + e.views))
+```
+
+- `.set(...)` needs `.on_conflict(...)`, as an upsert does.
+- `set()` with no columns, a column of another table, or an unknown column
+  raises `KorbaseError`.
+
+### Do nothing on a clash
+
+`.do_nothing()` keeps the existing row on a clash. It is the replacement for
+SQLite's `INSERT OR IGNORE`, and it works on Postgres too.
+
+```python
+# Any unique clash is ignored and the existing row stays
+await db.run(upsert(User).values(id=1, name="Ada").do_nothing())
+
+# Only a clash on id is ignored; a clash on another unique column still raises
+await db.run(upsert(User).values(id=1, name="Ada").on_conflict("id").do_nothing())
+```
+
+- Without `.on_conflict(...)`, a clash on any unique column is ignored. With
+  it, only a clash on those columns is.
+- An ignored row is not returned. A single ignored insert gives `[]`, and with
+  `rows()` only the rows that were inserted come back.
+- `do_nothing()` and `set()` cannot be combined. Doing so raises `KorbaseError`.
+
+### No INSERT OR REPLACE
+
+korbase has no `INSERT OR REPLACE`. On SQLite it deletes the existing row and
+inserts a new one, so delete cascades can run and the row gets a new rowid.
+Use an upsert instead, with `.set(...)` to choose the columns a clash writes.
+The row is updated in place.
+
 ## Typed columns
 
 `cols(Post).titel` is a typo, and by default nothing tells you until the
