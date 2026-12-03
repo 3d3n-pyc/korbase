@@ -28,6 +28,7 @@ __all__ = [
     "Arith",
     "Scalar",
     "Func",
+    "Case",
     "RelRef",
     "Cols",
     "ParamCollector",
@@ -35,6 +36,7 @@ __all__ = [
     "count",
     "func",
     "coalesce",
+    "case",
     "lower",
     "upper",
     "length",
@@ -385,13 +387,13 @@ class _Comparable(Expr, Generic[T]):
         """`expr >= x`."""
         return BinOp(">=", self, other)
 
-    def like(self: _Comparable[str], other: str | Param) -> BinOp:
-        """SQL `LIKE`."""
-        return BinOp("LIKE", self, other)
+    def like(self: _Comparable[str], other: str | Param, escape: str | None = None) -> BinOp:
+        """SQL `LIKE`. `escape` is one character that makes `%` or `_` literal after it."""
+        return BinOp("LIKE", self, other, escape)
 
-    def ilike(self: _Comparable[str], other: str | Param) -> BinOp:
-        """SQL `ILIKE` (case-insensitive)."""
-        return BinOp("ILIKE", self, other)
+    def ilike(self: _Comparable[str], other: str | Param, escape: str | None = None) -> BinOp:
+        """SQL `ILIKE` (case-insensitive). `escape` works as in `like`."""
+        return BinOp("ILIKE", self, other, escape)
 
     def is_null(self) -> IsNull:
         """SQL `IS NULL`."""
@@ -677,6 +679,55 @@ def coalesce(*args: Any) -> Scalar[Any]:
     return Func("coalesce", args, next((t for t in types if t is not None), None))
 
 
+class Case(Scalar[T]):
+    """A `CASE WHEN ... THEN ... [ELSE ...] END` expression; build it with `case()`."""
+
+    __slots__ = ("branches", "else_")
+
+    def __init__(self, branches: Sequence[tuple[Any, Any]], else_: Any, py_type: Any = None) -> None:
+        """Keep the `(condition, value)` pairs and the optional `else_` value."""
+        super().__init__(py_type)
+        self.branches = tuple((cond, _operand(value)) for cond, value in branches)
+        self.else_ = None if else_ is None else _operand(else_)
+
+    def compile(self, ctx: ParamCollector) -> str:
+        """Return the `CASE` text, plain values as placeholders."""
+        parts = ["CASE"]
+        for cond, value in self.branches:
+            parts.append(f"WHEN {_sql(cond, ctx)} THEN {_sql(value, ctx)}")
+        if self.else_ is not None:
+            parts.append(f"ELSE {_sql(self.else_, ctx)}")
+        return " ".join([*parts, "END"])
+
+
+def _check_branch(branch: Any) -> tuple[Any, Any]:
+    """Return a `(condition, value)` pair, or raise `KorbaseError` if it is not one."""
+    if not isinstance(branch, tuple) or len(branch) != 2:
+        raise KorbaseError("each case() branch must be a (condition, value) tuple")
+    cond = branch[0]
+    if not isinstance(cond, (BinOp, IsNull, InAny, And, Or, Not)):
+        raise KorbaseError("a case() condition must be a condition such as cols(User).age < 18")
+    return branch
+
+
+def case(
+    *branches: tuple[Expr, T | _Comparable[T] | Param], else_: T | _Comparable[T] | Param | None = None
+) -> Scalar[T]:
+    """SQL `CASE WHEN cond THEN value ... [ELSE else_] END`.
+
+    `case((c.age < 18, "minor"), else_="adult")` gives `"minor"` for the
+    first condition that holds, else `"adult"`. Values are columns, scalars,
+    params or plain values (bound parameters). Without `else_`, the result
+    is NULL when no condition holds. The result type is the type of the
+    first value. It needs at least one branch and each condition must be a
+    condition, otherwise `KorbaseError` is raised.
+    """
+    if not branches:
+        raise KorbaseError("case() needs at least one (condition, value) branch")
+    checked = [_check_branch(b) for b in branches]
+    return Case(checked, else_, _scalar_type(checked[0][1]))
+
+
 def lower(value: _Comparable[str] | _Comparable[str | None] | str | Param) -> Scalar[str]:
     """SQL `lower(x)`: the text in lower case."""
     return Func("lower", (value,), str)
@@ -708,13 +759,16 @@ def count() -> Aggregate[int]:
 class BinOp(Expr):
     """A binary operator such as `=` or `LIKE`."""
 
-    __slots__ = ("op", "left", "right")
+    __slots__ = ("op", "left", "right", "escape")
 
-    def __init__(self, op: str, left: Any, right: Any) -> None:
-        """Build `left op right`."""
+    def __init__(self, op: str, left: Any, right: Any, escape: str | None = None) -> None:
+        """Build `left op right`; `escape` is the `LIKE` escape character, one character."""
+        if escape is not None and (not isinstance(escape, str) or len(escape) != 1):
+            raise KorbaseError(f"escape must be a single character, got {escape!r}")
         self.op = op
         self.left = left
         self.right = right
+        self.escape = escape
 
     def compile(self, ctx: ParamCollector) -> str:
         """Return `left op right`, right side as a placeholder."""
@@ -722,7 +776,10 @@ class BinOp(Expr):
         op = self.op
         if op in ("LIKE", "ILIKE"):
             op = ctx.dialect.like_op(op == "ILIKE")
-        return f"{_sql(self.left, ctx, eq)} {op} {_sql(self.right, ctx, eq)}"
+        text = f"{_sql(self.left, ctx, eq)} {op} {_sql(self.right, ctx, eq)}"
+        if self.escape is not None:
+            text += " ESCAPE '" + self.escape.replace("'", "''") + "'"
+        return text
 
 
 class IsNull(Expr):
