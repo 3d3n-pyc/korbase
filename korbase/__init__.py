@@ -26,7 +26,24 @@ from korbase._errors import (
     NotNullViolation,
     UniqueViolation,
 )
-from korbase._expr import Aggregate, Column, Expr, Param, RelRef, cols, count, param
+from korbase._expr import (
+    Aggregate,
+    Column,
+    Expr,
+    Param,
+    RelRef,
+    Scalar,
+    case,
+    coalesce,
+    cols,
+    count,
+    func,
+    length,
+    lower,
+    now,
+    param,
+    upper,
+)
 from korbase._meta import FK, PK, Default, Index, Rel, SqlType, Unique, table
 from korbase._query import delete, insert, select, update, upsert
 
@@ -47,6 +64,14 @@ __all__ = [
     "cols",
     "param",
     "count",
+    "Scalar",
+    "func",
+    "coalesce",
+    "lower",
+    "upper",
+    "length",
+    "now",
+    "case",
     "select",
     "insert",
     "update",

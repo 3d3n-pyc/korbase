@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
+from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Any, Generic, NoReturn, TypeVar, Union, get_args, get_origin, overload
 
@@ -24,17 +26,29 @@ __all__ = [
     "Order",
     "Aggregate",
     "Arith",
+    "Scalar",
+    "Func",
+    "Case",
     "RelRef",
     "Cols",
     "ParamCollector",
     "param",
     "count",
+    "func",
+    "coalesce",
+    "case",
+    "lower",
+    "upper",
+    "length",
+    "now",
     "cols",
     "compile_expr",
 ]
 
 T = TypeVar("T")
 M = TypeVar("M")
+T1 = TypeVar("T1")
+T2 = TypeVar("T2")
 T_co = TypeVar("T_co", covariant=True)
 N1 = TypeVar("N1", bound=None)  # carries a `None` (Optional) from the left operand
 N2 = TypeVar("N2", bound=None)  # carries a `None` (Optional) from the right operand
@@ -194,10 +208,23 @@ def _numeric_type(column: Column[Any]) -> Any:
     return None
 
 
+def _scalar_number(node: Scalar[Any]) -> Any:
+    """Return a scalar's number type (`None` when unknown); refuse a non-number scalar."""
+    if node.py_type is None:
+        return None
+    tp = _unwrap_number(node.py_type)
+    if tp not in _NUMBERS:
+        name = getattr(tp, "__name__", str(tp))
+        raise KorbaseError(f"{type(node).__name__} gives {name}, not a number: it cannot be used in arithmetic")
+    return tp
+
+
 def _operand_type(node: Any) -> Any:
     """Return the number type of an arithmetic operand, `None` when unknown."""
     if isinstance(node, Column):
         return _numeric_type(node)
+    if isinstance(node, Scalar):
+        return _scalar_number(node)
     if isinstance(node, Arith):
         return node.py_type
     if isinstance(node, Expr):
@@ -244,7 +271,7 @@ def _arith_sql(node: Any, ctx: ParamCollector, other: Any = None) -> str:
 
     `other` is the number type of the operand on the other side.
     """
-    if isinstance(node, Column) and ctx.dialect.name == "sqlite" and _numeric_type(node) is Decimal:
+    if ctx.dialect.name == "sqlite" and isinstance(node, Column | Scalar) and _operand_type(node) is Decimal:
         raise KorbaseError(_SQLITE_DECIMAL)
     if isinstance(node, Expr):
         return node.compile(ctx)
@@ -334,26 +361,17 @@ else:
         __rmod__ = _reverse("%")
 
 
-class Column(Expr, _ArithOps[T]):
-    """A column of a table, usable in comparisons."""
+class _Comparable(Expr, Generic[T]):
+    """Comparison, pattern, null, membership and sort methods shared by columns and scalars."""
 
-    __slots__ = ("table", "name")
-
-    def __init__(self, table: TableMeta, name: str) -> None:
-        """Bind to `table` and the column `name`."""
-        self.table = table
-        self.name = name
-
-    def compile(self, ctx: ParamCollector) -> str:
-        """Return `"table"."column"`."""
-        return f"{quote_ident(self.table.name)}.{quote_ident(self.name)}"
+    __slots__ = ()
 
     def __hash__(self) -> int:
-        """Hash by table and name, so columns work as dict keys."""
-        return hash((self.table.name, self.name))
+        """Hash by identity; `==` builds SQL, so it cannot define equality."""
+        return id(self)
 
-    def __eq__(self, other: T | Column[T] | Arith[T] | Param | None) -> Expr:  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]
-        """`col == x` is SQL `=`; `col == None` is `IS NULL`.
+    def __eq__(self, other: T | _Comparable[T] | Arith[T] | Param | None) -> Expr:  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]
+        """`expr == x` is SQL `=`; `expr == None` is `IS NULL`.
 
         Only a literal `None` is rewritten. A `param(...)` always uses `=`,
         which never matches NULL: use `.is_null()` to test for NULL.
@@ -362,35 +380,35 @@ class Column(Expr, _ArithOps[T]):
             return IsNull(self, negate=False)
         return BinOp("=", self, other)
 
-    def __ne__(self, other: T | Column[T] | Arith[T] | Param | None) -> Expr:  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]
-        """`col != x` is SQL `<>`; `col != None` is `IS NOT NULL`."""
+    def __ne__(self, other: T | _Comparable[T] | Arith[T] | Param | None) -> Expr:  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]
+        """`expr != x` is SQL `<>`; `expr != None` is `IS NOT NULL`."""
         if other is None:
             return IsNull(self, negate=True)
         return BinOp("<>", self, other)
 
-    def __lt__(self, other: T | Column[T] | Arith[T] | Param) -> BinOp:
-        """`col < x`."""
+    def __lt__(self, other: T | _Comparable[T] | Arith[T] | Param) -> BinOp:
+        """`expr < x`."""
         return BinOp("<", self, other)
 
-    def __le__(self, other: T | Column[T] | Arith[T] | Param) -> BinOp:
-        """`col <= x`."""
+    def __le__(self, other: T | _Comparable[T] | Arith[T] | Param) -> BinOp:
+        """`expr <= x`."""
         return BinOp("<=", self, other)
 
-    def __gt__(self, other: T | Column[T] | Arith[T] | Param) -> BinOp:
-        """`col > x`."""
+    def __gt__(self, other: T | _Comparable[T] | Arith[T] | Param) -> BinOp:
+        """`expr > x`."""
         return BinOp(">", self, other)
 
-    def __ge__(self, other: T | Column[T] | Arith[T] | Param) -> BinOp:
-        """`col >= x`."""
+    def __ge__(self, other: T | _Comparable[T] | Arith[T] | Param) -> BinOp:
+        """`expr >= x`."""
         return BinOp(">=", self, other)
 
-    def like(self: Column[str], other: str | Param) -> BinOp:
-        """SQL `LIKE`."""
-        return BinOp("LIKE", self, other)
+    def like(self: _Comparable[str], other: str | Param, escape: str | None = None) -> BinOp:
+        """SQL `LIKE`. `escape` is one character that makes `%` or `_` literal after it."""
+        return BinOp("LIKE", self, other, escape)
 
-    def ilike(self: Column[str], other: str | Param) -> BinOp:
-        """SQL `ILIKE` (case-insensitive)."""
-        return BinOp("ILIKE", self, other)
+    def ilike(self: _Comparable[str], other: str | Param, escape: str | None = None) -> BinOp:
+        """SQL `ILIKE` (case-insensitive). `escape` works as in `like`."""
+        return BinOp("ILIKE", self, other, escape)
 
     def is_null(self) -> IsNull:
         """SQL `IS NULL`."""
@@ -411,6 +429,25 @@ class Column(Expr, _ArithOps[T]):
     def desc(self) -> Order:
         """Sort descending."""
         return Order(self, True)
+
+
+class Column(_Comparable[T], _ArithOps[T]):
+    """A column of a table, usable in comparisons."""
+
+    __slots__ = ("table", "name")
+
+    def __init__(self, table: TableMeta, name: str) -> None:
+        """Bind to `table` and the column `name`."""
+        self.table = table
+        self.name = name
+
+    def compile(self, ctx: ParamCollector) -> str:
+        """Return `"table"."column"`."""
+        return f"{quote_ident(self.table.name)}.{quote_ident(self.name)}"
+
+    def __hash__(self) -> int:
+        """Hash by table and name, so columns work as dict keys."""
+        return hash((self.table.name, self.name))
 
     def count(self) -> Aggregate[int]:
         """SQL `count(col)`: the number of rows where the column is not null."""
@@ -572,6 +609,169 @@ class Arith(Expr, _ArithOps[T]):
         return Order(self, True)
 
 
+_FUNC_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SQLITE_NOW = "strftime('%Y-%m-%dT%H:%M:%f000+00:00', 'now')"
+
+
+class Scalar(_Comparable[T], _ArithOps[T]):
+    """A SQL expression that gives one value of Python type `T`, such as `lower(col)`.
+
+    It can be compared, matched with `like`, tested with `is_null` and `in_`,
+    and sorted with `.asc()` and `.desc()`, like a column. `py_type` is the
+    Python type of its result, `None` if unknown.
+    """
+
+    __slots__ = ("py_type",)
+
+    def __init__(self, py_type: Any = None) -> None:
+        """Remember the Python type of the result."""
+        self.py_type = py_type
+
+
+class Func(Scalar[T]):
+    """A call to a SQL function: `func("abs", col)` gives `abs("t"."col")`.
+
+    Arguments can be columns, other scalars, params or plain values. Plain
+    values are sent as bound parameters, never written into the SQL text.
+    """
+
+    __slots__ = ("name", "args")
+
+    def __init__(self, name: str, args: Sequence[Any], py_type: Any = None) -> None:
+        """Build `name(args)`; `name` must be a plain SQL identifier."""
+        if not isinstance(name, str) or not _FUNC_NAME.fullmatch(name):
+            raise KorbaseError(f"invalid function name {name!r}: use letters, digits and underscores only")
+        super().__init__(py_type)
+        self.name = name
+        self.args = tuple(_operand(a) for a in args)
+
+    def compile(self, ctx: ParamCollector) -> str:
+        """Return `name(arg, ...)`, plain values as placeholders."""
+        return f"{self.name}({', '.join(_sql(a, ctx) for a in self.args)})"
+
+
+class _Now(Scalar[datetime]):
+    """The current time, written the same way on both databases."""
+
+    __slots__ = ()
+
+    def __init__(self) -> None:
+        """Build `now()`, a `datetime` result."""
+        super().__init__(datetime)
+
+    def compile(self, ctx: ParamCollector) -> str:
+        """Return `now()` on Postgres, the matching UTC text on SQLite."""
+        return _SQLITE_NOW if ctx.dialect.name == "sqlite" else "now()"
+
+
+def _scalar_type(node: Any) -> Any:
+    """Return the Python type of an operand, `None` when unknown."""
+    if isinstance(node, Column):
+        meta = next((m for m in node.table.columns if m.name == node.name), None)
+        return _unwrap_number(meta.python_type) if meta else None
+    if isinstance(node, Scalar):
+        return node.py_type
+    return None if node is None or isinstance(node, (Expr, Param, Value)) else type(node)
+
+
+def func(name: str, *args: Any, type: type[T] | None = None) -> Scalar[T]:  # noqa: A002
+    """Call the SQL function `name` and say what Python type it returns.
+
+    `func("abs", cols(Account).balance, type=int)` gives `abs("accounts"."balance")`.
+    `name` may hold only letters, digits and underscores, otherwise
+    `KorbaseError` is raised. Arguments are columns, scalars, params or
+    plain values; plain values are bound parameters.
+    """
+    return Func(name, args, type)
+
+
+@overload
+def coalesce(a: Column[T1] | Scalar[T1], b: Column[T2] | Scalar[T2], /) -> Scalar[T1 | T2]: ...
+@overload
+def coalesce(a: Column[T | None] | Scalar[T | None], b: T, /) -> Scalar[T]: ...
+@overload
+def coalesce(a: Column[T] | Scalar[T], b: T, /) -> Scalar[T]: ...
+def coalesce(*args: Any) -> Scalar[Any]:
+    """SQL `coalesce(a, b, ...)`: the first argument that is not null.
+
+    The result type is the type of the first argument that has a known type.
+    """
+    types = (_scalar_type(a) for a in args)
+    return Func("coalesce", args, next((t for t in types if t is not None), None))
+
+
+class Case(Scalar[T]):
+    """A `CASE WHEN ... THEN ... [ELSE ...] END` expression; build it with `case()`."""
+
+    __slots__ = ("branches", "else_")
+
+    def __init__(self, branches: Sequence[tuple[Any, Any]], else_: Any, py_type: Any = None) -> None:
+        """Keep the `(condition, value)` pairs and the optional `else_` value."""
+        super().__init__(py_type)
+        self.branches = tuple((cond, _operand(value)) for cond, value in branches)
+        self.else_ = None if else_ is None else _operand(else_)
+
+    def compile(self, ctx: ParamCollector) -> str:
+        """Return the `CASE` text, plain values as placeholders."""
+        parts = ["CASE"]
+        for cond, value in self.branches:
+            parts.append(f"WHEN {_sql(cond, ctx)} THEN {_sql(value, ctx)}")
+        if self.else_ is not None:
+            parts.append(f"ELSE {_sql(self.else_, ctx)}")
+        return " ".join([*parts, "END"])
+
+
+def _check_branch(branch: Any) -> tuple[Any, Any]:
+    """Return a `(condition, value)` pair, or raise `KorbaseError` if it is not one."""
+    if not isinstance(branch, tuple) or len(branch) != 2:
+        raise KorbaseError("each case() branch must be a (condition, value) tuple")
+    cond = branch[0]
+    if not isinstance(cond, (BinOp, IsNull, InAny, And, Or, Not)):
+        raise KorbaseError("a case() condition must be a condition such as cols(User).age < 18")
+    return branch
+
+
+def case(
+    *branches: tuple[Expr, T | _Comparable[T] | Param], else_: T | _Comparable[T] | Param | None = None
+) -> Scalar[T]:
+    """SQL `CASE WHEN cond THEN value ... [ELSE else_] END`.
+
+    `case((c.age < 18, "minor"), else_="adult")` gives `"minor"` for the
+    first condition that holds, else `"adult"`. Values are columns, scalars,
+    params or plain values (bound parameters). Without `else_`, the result
+    is NULL when no condition holds. The result type is the type of the
+    first value. It needs at least one branch and each condition must be a
+    condition, otherwise `KorbaseError` is raised.
+    """
+    if not branches:
+        raise KorbaseError("case() needs at least one (condition, value) branch")
+    checked = [_check_branch(b) for b in branches]
+    return Case(checked, else_, _scalar_type(checked[0][1]))
+
+
+def lower(value: _Comparable[str] | _Comparable[str | None] | str | Param) -> Scalar[str]:
+    """SQL `lower(x)`: the text in lower case."""
+    return Func("lower", (value,), str)
+
+
+def upper(value: _Comparable[str] | _Comparable[str | None] | str | Param) -> Scalar[str]:
+    """SQL `upper(x)`: the text in upper case."""
+    return Func("upper", (value,), str)
+
+
+def length(value: _Comparable[str] | _Comparable[str | None] | str | Param) -> Scalar[int]:
+    """SQL `length(x)`: the number of characters in the text."""
+    return Func("length", (value,), int)
+
+
+def now() -> Scalar[datetime]:
+    """The current UTC date and time, from the database clock.
+
+    On SQLite it is written as the same text korbase stores for aware datetimes.
+    """
+    return _Now()
+
+
 def count() -> Aggregate[int]:
     """SQL `count(*)`: the number of rows in each group."""
     return Aggregate("count", None)
@@ -580,13 +780,16 @@ def count() -> Aggregate[int]:
 class BinOp(Expr):
     """A binary operator such as `=` or `LIKE`."""
 
-    __slots__ = ("op", "left", "right")
+    __slots__ = ("op", "left", "right", "escape")
 
-    def __init__(self, op: str, left: Any, right: Any) -> None:
-        """Build `left op right`."""
+    def __init__(self, op: str, left: Any, right: Any, escape: str | None = None) -> None:
+        """Build `left op right`; `escape` is the `LIKE` escape character, one character."""
+        if escape is not None and (not isinstance(escape, str) or len(escape) != 1):
+            raise KorbaseError(f"escape must be a single character, got {escape!r}")
         self.op = op
         self.left = left
         self.right = right
+        self.escape = escape
 
     def compile(self, ctx: ParamCollector) -> str:
         """Return `left op right`, right side as a placeholder."""
@@ -594,7 +797,10 @@ class BinOp(Expr):
         op = self.op
         if op in ("LIKE", "ILIKE"):
             op = ctx.dialect.like_op(op == "ILIKE")
-        return f"{_sql(self.left, ctx, eq)} {op} {_sql(self.right, ctx, eq)}"
+        text = f"{_sql(self.left, ctx, eq)} {op} {_sql(self.right, ctx, eq)}"
+        if self.escape is not None:
+            text += " ESCAPE '" + self.escape.replace("'", "''") + "'"
+        return text
 
 
 class IsNull(Expr):
@@ -617,7 +823,7 @@ class InAny(Expr):
 
     __slots__ = ("column", "values")
 
-    def __init__(self, column: Column[Any], values: Any) -> None:
+    def __init__(self, column: Expr, values: Any) -> None:
         """Match `column` against a param or a list of values."""
         self.column = column
         self.values = values if isinstance(values, Param) else Value(list(values))
