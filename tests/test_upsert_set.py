@@ -132,3 +132,50 @@ def test_account_shape_and_case(backend_dsn: str) -> None:
         assert len(await db.run(select(Item))) == 2
 
     run(backend_dsn, body)
+
+
+def test_do_nothing_compile() -> None:
+    """do_nothing() renders DO NOTHING with or without a target, and refuses set()."""
+    q = upsert(Item).values(id=1, n=2, name="x")
+    assert " ON CONFLICT DO NOTHING" in q.do_nothing().compile(PG).sql
+    assert 'ON CONFLICT ("id") DO NOTHING' in q.on_conflict("id").do_nothing().compile(SQLITE).sql
+    with pytest.raises(KorbaseError):
+        q.on_conflict("id").do_nothing().set(n=1).compile(PG)
+    with pytest.raises(KorbaseError):
+        q.on_conflict("id").set(n=1).do_nothing().compile(PG)
+
+
+def test_do_nothing_pk_and_target(backend_dsn: str) -> None:
+    """A PK clash keeps the old row and returns nothing, with or without a target."""
+
+    async def body(db: Database) -> None:
+        q = upsert(Item).values(id=1, n=99, name="new")
+        assert await db.run(q.do_nothing()) == []
+        assert await db.run(q.on_conflict("id").do_nothing()) == []
+        assert (await db.run(select(Item).where(cols(Item).id == 1)))[0].n == 10
+
+    run(backend_dsn, body)
+
+
+def test_do_nothing_unique_column(backend_dsn: str) -> None:
+    """Without a target, a clash on a unique column other than the PK is ignored."""
+
+    async def body(db: Database) -> None:
+        async with db._pool.acquire() as conn:
+            await conn.execute_script("CREATE UNIQUE INDEX ups_name ON ups_items (name)")
+        assert await db.run(upsert(Item).values(id=2, n=1, name="old").do_nothing()) == []
+        assert len(await db.run(select(Item))) == 1
+
+    run(backend_dsn, body)
+
+
+def test_do_nothing_bulk(backend_dsn: str) -> None:
+    """Bulk rows insert the new ones and skip the duplicates."""
+
+    async def body(db: Database) -> None:
+        rows = [{"id": i, "n": i, "name": f"r{i}"} for i in (1, 2, 3)]
+        got = await db.run(upsert(Item).rows(rows).on_conflict("id").do_nothing())
+        assert sorted(r.id for r in got) == [2, 3]
+        assert (await db.run(select(Item).where(cols(Item).id == 1)))[0].n == 10
+
+    run(backend_dsn, body)

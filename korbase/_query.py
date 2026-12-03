@@ -748,6 +748,15 @@ class Upsert(Insert[M]):
         super().__init__(model)
         self._conflict: tuple[str, ...] = ()
         self._set: Optional[dict[str, Slot]] = None
+        self._ignore = False
+
+    def do_nothing(self) -> Upsert[M]:
+        """Keep the existing row on a clash, like `INSERT OR IGNORE`.
+
+        Without `.on_conflict(...)` any unique clash is ignored. Ignored rows
+        are not returned.
+        """
+        return self._replace(_ignore=True)
 
     def on_conflict(self, *columns: str) -> Upsert[M]:
         """Name the columns whose clash turns the insert into an update."""
@@ -782,6 +791,11 @@ class Upsert(Insert[M]):
 
     def _conflict_sql(self, ctx: ParamCollector) -> str:
         """Return the `ON CONFLICT ... DO UPDATE` clause."""
+        if self._ignore:
+            if self._set is not None:
+                raise KorbaseError("do_nothing() and set() cannot be combined")
+            cl = ", ".join(quote_ident(c) for c in self._conflict)
+            return f" ON CONFLICT ({cl}) DO NOTHING" if self._conflict else " ON CONFLICT DO NOTHING"
         if not self._conflict:
             raise KorbaseError("upsert needs .on_conflict(...)")
         self._check_repeats()
