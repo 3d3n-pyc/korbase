@@ -5,9 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from korbase._expr import Column, Expr, ParamCollector, compile_expr
+from korbase._expr import Aliased, Column, Expr, ParamCollector, compile_expr
 from korbase._ident import KorbaseError, quote_ident
-from korbase._meta import TableMeta
+from korbase._meta import TableMeta, table_meta
 
 __all__ = ["Join", "JoinPart", "MAX_JOINS"]
 
@@ -17,11 +17,13 @@ _CHILDREN = ("left", "right", "inner", "column")
 
 @dataclass(frozen=True)
 class Join:
-    """One joined table: its `meta`, whether it is a `LEFT JOIN`, and the `ON` condition."""
+    """One joined table: its `meta`, whether it is a `LEFT JOIN`, the `ON` condition,
+    and `ref`, the name the query uses for it (its table name, or its alias)."""
 
     meta: TableMeta
     left: bool
     on: Expr
+    ref: str
 
 
 @dataclass(frozen=True)
@@ -55,13 +57,13 @@ def check_tables(nodes: Any, allowed: set[str]) -> None:
     """Raise `KorbaseError` if a node uses a column of a table not in `allowed`."""
     for node in nodes:
         for col in column_refs(node):
-            if col.table.name not in allowed:
-                raise KorbaseError(f"column {col.table.name}.{col.name} is from a table that is not in the query")
+            if col.ref not in allowed:
+                raise KorbaseError(f"column {col.ref}.{col.name} is from a table that is not in the query")
 
 
 def table_names(base: TableMeta, joins: tuple[Join, ...]) -> set[str]:
-    """Return the names of the base table and the joined tables."""
-    return {base.name} | {j.meta.name for j in joins}
+    """Return the names the query uses for the base table and the joined tables."""
+    return {base.name} | {j.ref for j in joins}
 
 
 def _fk_pairs(new: TableMeta, old: TableMeta) -> list[Expr]:
@@ -84,26 +86,38 @@ def infer_on(new: TableMeta, existing: list[TableMeta]) -> Expr:
     return found[0]
 
 
-def make_join(base: TableMeta, joins: tuple[Join, ...], meta: TableMeta, left: bool, on: Any) -> Join:
-    """Check a new join against the query and return it, inferring `on` when it is None."""
+def make_join(base: TableMeta, joins: tuple[Join, ...], model: Any, left: bool, on: Any) -> Join:
+    """Check a new join against the query and return it, inferring `on` when it is None.
+
+    `model` is a `@table` class or an `alias()` of one.
+    """
     if len(joins) >= MAX_JOINS:
         raise KorbaseError(f"at most {MAX_JOINS} joins are supported")
-    if meta.name in table_names(base, joins):
-        raise KorbaseError(f"table {meta.name!r} is already in the query; self-joins are not supported")
+    aliased = isinstance(model, Aliased)
+    meta = model.meta if aliased else table_meta(model)
+    ref = model.name if aliased else meta.name
+    if ref in table_names(base, joins):
+        hint = "use another alias name" if aliased else "join it under alias(Model, 'name')"
+        raise KorbaseError(f"{ref!r} is already in the query; {hint}")
     if on is None:
+        if aliased:
+            raise KorbaseError("joining an alias needs on=")
         on = infer_on(meta, [base] + [j.meta for j in joins])
     elif not isinstance(on, Expr):
         raise KorbaseError(f"on= takes a condition expression, got {type(on).__name__}")
-    check_tables([on], table_names(base, joins) | {meta.name})
-    return Join(meta, left, on)
+    check_tables([on], table_names(base, joins) | {ref})
+    return Join(meta, left, on, ref)
 
 
 def from_sql(base: TableMeta, joins: tuple[Join, ...], ctx: ParamCollector) -> str:
-    """Return `"a" JOIN "b" ON ... LEFT JOIN "c" ON ...`."""
+    """Return `"a" JOIN "b" ON ... LEFT JOIN "c" AS "c2" ON ...`."""
     sql = quote_ident(base.name)
     for j in joins:
         kind = "LEFT JOIN" if j.left else "JOIN"
-        sql += f" {kind} {quote_ident(j.meta.name)} ON {compile_expr(j.on, ctx)}"
+        name = quote_ident(j.meta.name)
+        if j.ref != j.meta.name:
+            name += f" AS {quote_ident(j.ref)}"
+        sql += f" {kind} {name} ON {compile_expr(j.on, ctx)}"
     return sql
 
 
@@ -119,5 +133,5 @@ def parts_of(base: TableMeta, joins: tuple[Join, ...]) -> tuple[JoinPart, ...]:
 
 def select_names(base: TableMeta, joins: tuple[Join, ...]) -> str:
     """Return every column of every table, qualified, in row order."""
-    metas = [base] + [j.meta for j in joins]
-    return ", ".join(f"{quote_ident(m.name)}.{quote_ident(c.name)}" for m in metas for c in m.columns)
+    tables = [(base, base.name)] + [(j.meta, j.ref) for j in joins]
+    return ", ".join(f"{quote_ident(ref)}.{quote_ident(c.name)}" for m, ref in tables for c in m.columns)

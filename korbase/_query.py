@@ -370,7 +370,7 @@ class SelectJoin(_Ordered[Any], Generic[R]):
 
     def _add_join(self, model: type[Any], left: bool, on: Any) -> Any:
         """Return a copy with one more join."""
-        join = make_join(self._meta, self._joins, table_meta(model), left, on)
+        join = make_join(self._meta, self._joins, model, left, on)
         return self._replace(_joins=self._joins + (join,))
 
     def join(
@@ -428,8 +428,8 @@ def check_query(query: Any) -> None:
     nodes += list(getattr(query, "_columns", ())) + list(query._orders)
     allowed = table_names(query._meta, query._joins)
     for col in (c for node in nodes for c in _refs(node)):
-        if col.table.name not in allowed:
-            raise KorbaseError(f"column {col.table.name}.{col.name} is from a table that is not in the query")
+        if col.ref not in allowed:
+            raise KorbaseError(f"column {col.ref}.{col.name} is from a table that is not in the query")
 
 
 def _finish(query: Any, sql: str, ctx: ParamCollector, middle: Any = None) -> str:
@@ -483,12 +483,12 @@ class SelectColumns(_Ordered[Any], Generic[R]):
         known = table_names(self._meta, self._joins)
         for item in self._columns + self._group:
             for col in _used_columns(item):
-                if col.table.name not in known:
+                if col.ref not in known:
                     raise KorbaseError(f"column {col.name!r} is not a column of {self._meta.name!r}")
         plain = [c for item in self._columns for c in _used_columns(item)]
         has_agg = any(isinstance(c, Aggregate) for c in self._columns)
-        grouped = {(c.table.name, c.name) for c in self._group}
-        if (self._group or has_agg) and any((c.table.name, c.name) not in grouped for c in plain):
+        grouped = {(c.ref, c.name) for c in self._group}
+        if (self._group or has_agg) and any((c.ref, c.name) not in grouped for c in plain):
             raise KorbaseError("a plain column must be listed in group_by() when mixed with aggregates")
         if self._having is not None and not self._group and not has_agg:
             raise KorbaseError("having() needs an aggregate or group_by()")
