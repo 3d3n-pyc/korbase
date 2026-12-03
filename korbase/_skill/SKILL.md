@@ -90,6 +90,16 @@ c = cols(Account)
 await db.run(update(Account).set(balance=c.balance - 10).where(id=1))  # a transfer
 ```
 
+Functions and CASE: `lower`, `upper`, `length`, `coalesce`, `now`, `func("name", ...)`
+and `case((cond, value), else_=...)` work in `columns`, `where`, `order_by` and `set`,
+not in insert values or `group_by`. `.distinct()` gives `SELECT DISTINCT`, and
+`like(pattern, escape="\\")` makes wildcards literal.
+
+```python
+U = cols(User)
+await db.run(select(User).columns(U.name, case((U.age < 18, "minor"), else_="adult")))
+```
+
 Counts, sums and groups: `select(M).columns(...)` returns tuples, and
 `db.value(q)` returns one value (or `None`). Aggregates are `count()` and
 `col.count()`, `.sum()`, `.avg()` (always a float), `.min()`, `.max()`.

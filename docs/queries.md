@@ -118,6 +118,18 @@ and `~` only for OR, NOT, or a mix: each side goes in parentheses.
 adults_or_named = select(User).where((U.age >= 18) | (U.name == "Ada"))
 ```
 
+`like()` and `ilike()` take `escape=`, one character that makes the `%` and
+`_` after it literal. Korbase does not escape the pattern for you: you write
+the escaped text.
+
+```python
+await db.run(select(User).where(U.name.like("art\\_1\\%", escape="\\")))   # matches "art_1%" only
+```
+
+```sql
+SELECT ... FROM "users" WHERE "users"."name" LIKE $1 ESCAPE '\'
+```
+
 Never `and`, `or` or `not`: see [Going further](#why-and-and-or-raise).
 For `+`, `-`, `*`, `/` and `%` on columns, see [Arithmetic](#arithmetic).
 
@@ -422,6 +434,102 @@ These raise `KorbaseError`:
 - An expression in `group_by()`. It takes columns only.
 
 Adding or subtracting a `timedelta` on a date column is not supported yet.
+
+## Functions
+
+`lower()`, `upper()`, `length()`, `coalesce()` and `now()` are SQL functions
+you can use in a query. `func()` calls any other SQL function by name.
+
+```python
+from korbase import cols, coalesce, length, lower, select, update
+
+U = cols(User)
+
+rows = await db.run(select(User).columns(lower(U.name), length(U.name)))  # [("ada", 3), ...]
+ada = await db.run(select(User).where(lower(U.name) == "ada"))
+await db.run(update(User).set(age=coalesce(U.age, 0)).where(id=1))
+```
+
+```sql
+SELECT lower("users"."name"), length("users"."name") FROM "users"
+SELECT ... FROM "users" WHERE lower("users"."name") = $1
+UPDATE "users" SET "age" = coalesce("users"."age", $1) WHERE "users"."id" = $2
+```
+
+- `lower(x)` and `upper(x)` change the case of text. `length(x)` is the number
+  of characters in text.
+- `coalesce(a, b, ...)` gives the first value that is not `NULL`. Its type is
+  the type of the first argument that has one.
+- `func("name", *args, type=int)` calls `name(...)`. The name may hold only
+  letters, digits and underscores, otherwise `KorbaseError` is raised.
+  Korbase does not check that the function exists: the database reports an
+  unknown name when the query runs. `type=` gives the Python type of the
+  result, which your editor uses. Plain values are bound, as always.
+- `count()` is an aggregate, see [Aggregates and grouping](#aggregates-and-grouping).
+
+### now()
+
+`now()` is the current UTC time, from the database clock. On Postgres it is
+`now()`. SQLite has no clock type, so `now()` gives text in the form Korbase
+writes for timezone-aware datetimes, such as `2026-12-03T10:00:00.123000+00:00`.
+On SQLite the precision is milliseconds, and the last three digits are zeros.
+
+### Where a function can go
+
+A function can be used in the same places as arithmetic: in `columns()`, in
+`where()` (compared with an operator, as above), in `order_by()`, and as the
+new value in `update().set()`. It can use columns of the tables in the query,
+and `update().set()` takes only columns of the table being updated.
+
+Korbase refuses, with `KorbaseError`:
+
+- a function alone in `where()`: compare it, `lower(U.name) == "ada"`;
+- a function in `insert()` or `upsert()` values, or in `rows()`. These take
+  plain values and `param(...)`. To compute from the old value, use `update()`;
+- a function in `group_by()`, which takes columns only.
+
+A function that returns a number can take part in arithmetic, such as
+`length(U.name) + 1`.
+
+## CASE
+
+`case()` gives one value out of several, depending on conditions. It is
+`CASE WHEN ... THEN ... ELSE ... END` in SQL:
+
+```python
+from korbase import case, cols, select
+
+U = cols(User)
+label = case((U.age < 18, "minor"), else_="adult")
+
+rows = await db.run(select(User).columns(U.name, label))   # [("Ada", "adult"), ...]
+```
+
+```sql
+SELECT "users"."name", CASE WHEN "users"."age" < $1 THEN $2 ELSE $3 END FROM "users"
+```
+
+- Each branch is a `(condition, value)` pair. The first condition that holds
+  gives its value. Without `else_`, the result is `NULL` when none holds.
+- A condition is a comparison, `is_null()`, `in_()`, or `&`, `|`, `~` of
+  them. Anything else raises `KorbaseError`, and so does `case()` with no branch.
+- The value can be a column, a function, a `param(...)` or a plain value.
+- `case()` can be used wherever a function can, including `update().set()`.
+
+## DISTINCT
+
+`.distinct()` removes duplicate rows from the result (`SELECT DISTINCT`):
+
+```python
+statuses = await db.run(select(User).columns(U.age).distinct().order_by(U.age))
+```
+
+```sql
+SELECT DISTINCT "users"."age" FROM "users" ORDER BY "users"."age"
+```
+
+It works with `columns()`, `order_by()`, `limit()` and joins. On a full model,
+it removes rows that are identical in every column.
 
 ## Upsert
 
