@@ -42,6 +42,8 @@ __all__ = [
     "length",
     "now",
     "cols",
+    "alias",
+    "Aliased",
     "compile_expr",
 ]
 
@@ -434,20 +436,25 @@ class _Comparable(Expr, Generic[T]):
 class Column(_Comparable[T], _ArithOps[T]):
     """A column of a table, usable in comparisons."""
 
-    __slots__ = ("table", "name")
+    __slots__ = ("table", "name", "ref")
 
-    def __init__(self, table: TableMeta, name: str) -> None:
-        """Bind to `table` and the column `name`."""
+    def __init__(self, table: TableMeta, name: str, ref: str | None = None) -> None:
+        """Bind to `table` and the column `name`.
+
+        `ref` is the name the query uses for the table: the table's own name,
+        or an alias made with `alias()`.
+        """
         self.table = table
         self.name = name
+        self.ref = table.name if ref is None else ref
 
     def compile(self, ctx: ParamCollector) -> str:
         """Return `"table"."column"`."""
-        return f"{quote_ident(self.table.name)}.{quote_ident(self.name)}"
+        return f"{quote_ident(self.ref)}.{quote_ident(self.name)}"
 
     def __hash__(self) -> int:
-        """Hash by table and name, so columns work as dict keys."""
-        return hash((self.table.name, self.name))
+        """Hash by table reference and name, so columns work as dict keys."""
+        return hash((self.ref, self.name))
 
     def count(self) -> Aggregate[int]:
         """SQL `count(col)`: the number of rows where the column is not null."""
@@ -891,12 +898,12 @@ class RelRef(Generic[M]):
 class Cols(Generic[T]):
     """Attribute access to a model's columns: `cols(User).name`."""
 
-    def __init__(self, meta: TableMeta) -> None:
-        """Index the columns and relations of `meta`."""
+    def __init__(self, meta: TableMeta, ref: str | None = None) -> None:
+        """Index the columns and relations of `meta`, bound to the reference `ref`."""
         self._meta = meta
         self._items: dict[str, Union[Column[Any], RelRef[Any]]] = {}
         for c in meta.columns:
-            self._items[c.name] = Column(meta, c.name)
+            self._items[c.name] = Column(meta, c.name, ref)
         for r in meta.relations:
             self._items[r.name] = RelRef(meta, r)
 
@@ -911,10 +918,40 @@ class Cols(Generic[T]):
 
 
 _COLS: dict[type, Cols[Any]] = {}
+_ALIAS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def cols(model: type) -> Cols[Any]:
-    """Return the `Cols` of a `@table` model (cached per model)."""
+class Aliased(Generic[T]):
+    """A model under another name in a query, made by `alias(Model, "f2")`.
+
+    `cols(alias)` gives the model's columns written as `"f2"."col"`.
+    """
+
+    __slots__ = ("model", "name", "meta", "_cols")
+
+    def __init__(self, model: type[T], name: str) -> None:
+        """Alias the `@table` model `model` as `name`."""
+        self.model = model
+        self.name = name
+        self.meta = table_meta(model)
+        self._cols: Cols[Any] = Cols(self.meta, name)
+
+
+def alias(model: type[T], name: str) -> Aliased[T]:
+    """Return `model` under the table alias `name`, for self-joins and subqueries.
+
+    `name` may hold only letters, digits and underscores and must not start
+    with a digit, otherwise `KorbaseError` is raised.
+    """
+    if not isinstance(name, str) or _ALIAS.fullmatch(name) is None:
+        raise KorbaseError(f"invalid table alias: {name!r}")
+    return Aliased(model, name)
+
+
+def cols(model: Any) -> Cols[Any]:
+    """Return the `Cols` of a `@table` model (cached) or of an `alias()` of one."""
+    if isinstance(model, Aliased):
+        return model._cols
     found = _COLS.get(model)
     if found is None:
         found = _COLS[model] = Cols(table_meta(model))

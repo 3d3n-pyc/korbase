@@ -28,11 +28,13 @@ from korbase._errors import (
 )
 from korbase._expr import (
     Aggregate,
+    Aliased,
     Column,
     Expr,
     Param,
     RelRef,
     Scalar,
+    alias,
     case,
     coalesce,
     cols,
@@ -62,6 +64,8 @@ __all__ = [
     "Param",
     "RelRef",
     "cols",
+    "alias",
+    "Aliased",
     "param",
     "count",
     "Scalar",
