@@ -224,9 +224,8 @@ async def _abort_after_cancel(tmp_path: Path) -> None:
         with pytest.raises(DatabaseError, match="rolled back"):
             async with db.transaction() as tx:
                 await tx.execute("INSERT INTO t (who) VALUES ('first')")
-                with pytest.raises(TimeoutError):
-                    async with asyncio.timeout(0.05):
-                        await tx.fetch(_SLOW)
+                with pytest.raises(asyncio.TimeoutError):
+                    await asyncio.wait_for(tx.fetch(_SLOW), 0.05)
                 with pytest.raises(DatabaseError, match="rolled back"):
                     await tx.execute("INSERT INTO t (who) VALUES ('second')")
         assert await _count(db) == 0
@@ -246,9 +245,8 @@ async def _abort_savepoint(tmp_path: Path) -> None:
                 await tx.execute("INSERT INTO t (who) VALUES ('first')")
                 with pytest.raises(DatabaseError):
                     async with tx.transaction() as inner:
-                        with pytest.raises(TimeoutError):
-                            async with asyncio.timeout(0.05):
-                                await inner.fetch(_SLOW)
+                        with pytest.raises(asyncio.TimeoutError):
+                            await asyncio.wait_for(inner.fetch(_SLOW), 0.05)
                         await inner.fetch("SELECT 1")
                 with pytest.raises(DatabaseError):
                     await tx.fetch("SELECT 1")
