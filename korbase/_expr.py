@@ -20,6 +20,10 @@ __all__ = [
     "BinOp",
     "IsNull",
     "InAny",
+    "InSub",
+    "Exists",
+    "ScalarSub",
+    "exists",
     "And",
     "Or",
     "Not",
@@ -46,6 +50,9 @@ __all__ = [
     "Aliased",
     "compile_expr",
 ]
+
+if TYPE_CHECKING:
+    from korbase._query import SelectColumns
 
 T = TypeVar("T")
 M = TypeVar("M")
@@ -95,6 +102,7 @@ class ParamCollector:
         self.items: list[Union[Param, Value]] = []
         self._named: dict[str, int] = {}
         self.arith: dict[str, tuple[type, ...]] = {}
+        self.visible: frozenset[str] = frozenset()  # table names the query being built can see
 
     def add(self, item: Union[Param, Value], eq: bool = False) -> str:
         """Register `item` and return its placeholder.
@@ -420,9 +428,15 @@ class _Comparable(Expr, Generic[T]):
         """SQL `IS NOT NULL`."""
         return IsNull(self, negate=True)
 
-    def in_(self, values: Sequence[T] | Param) -> InAny:
-        """SQL `= ANY($n)`; pass a `param(...)` or a list of values."""
-        return InAny(self, values)
+    def in_(self, values: Sequence[T] | Param | SelectColumns[tuple[T]]) -> InAny | InSub:
+        """SQL `= ANY($n)`; pass a `param(...)` or a list of values.
+
+        Pass a one-column query, such as `select(Note).columns(c.user_id)`,
+        to get `IN (SELECT ...)`. Use `~` for `NOT IN`.
+        """
+        if _is_query(values):
+            return InSub(self, values)
+        return InAny(self, values)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
 
     def asc(self) -> Order:
         """Sort ascending."""
@@ -635,6 +649,21 @@ class Scalar(_Comparable[T], _ArithOps[T]):
         self.py_type = py_type
 
 
+class ScalarSub(Scalar[T]):
+    """`(SELECT ...)` used as one value; build it with `query.scalar()`."""
+
+    __slots__ = ("query",)
+
+    def __init__(self, query: Any, py_type: Any = None) -> None:
+        """Wrap a one-column query; `py_type` is the type of its column."""
+        super().__init__(py_type)
+        self.query = check_subquery(query)
+
+    def compile(self, ctx: ParamCollector) -> str:
+        """Return `(SELECT ...)`."""
+        return f"({_subquery_sql(self.query, ctx)})"
+
+
 class Func(Scalar[T]):
     """A call to a SQL function: `func("abs", col)` gives `abs("t"."col")`.
 
@@ -733,7 +762,7 @@ def _check_branch(branch: Any) -> tuple[Any, Any]:
     if not isinstance(branch, tuple) or len(branch) != 2:
         raise KorbaseError("each case() branch must be a (condition, value) tuple")
     cond = branch[0]
-    if not isinstance(cond, (BinOp, IsNull, InAny, And, Or, Not)):
+    if not isinstance(cond, (BinOp, IsNull, InAny, InSub, Exists, And, Or, Not)):
         raise KorbaseError("a case() condition must be a condition such as cols(User).age < 18")
     return branch
 
@@ -838,6 +867,74 @@ class InAny(Expr):
     def compile(self, ctx: ParamCollector) -> str:
         """Return `col = ANY($n)` (Postgres) or the `json_each` form (SQLite)."""
         return ctx.dialect.any_of(self.column.compile(ctx), ctx.add(self.values, True))
+
+
+def _is_query(value: Any) -> bool:
+    """Tell whether `value` is a query builder (imported late: `_query` imports this module)."""
+    from korbase._query import _Query
+
+    return isinstance(value, _Query)
+
+
+def check_subquery(query: Any, one_column: bool = True) -> Any:
+    """Return `query` if it can be used inside an expression, else raise `KorbaseError`.
+
+    With `one_column`, it must be a `columns(...)` query of exactly one item.
+    """
+    from korbase._query import SelectColumns, _Ordered
+
+    if one_column and not (isinstance(query, SelectColumns) and len(query._columns) == 1):
+        raise KorbaseError("a subquery here must select exactly one column: use .columns(one_column)")
+    if not isinstance(query, _Ordered):
+        raise KorbaseError("a subquery must be a select(...) query")
+    return query
+
+
+def _subquery_sql(query: Any, ctx: ParamCollector) -> str:
+    """Compile `query` into the outer `ctx`, so placeholders keep counting and outer tables stay visible."""
+    outer = ctx.visible
+    try:
+        return query._build(ctx)
+    finally:
+        ctx.visible = outer
+
+
+class InSub(Expr):
+    """`col IN (SELECT ...)`."""
+
+    __slots__ = ("column", "query")
+
+    def __init__(self, column: Expr, query: Any) -> None:
+        """Match `column` against the rows of a one-column query."""
+        self.column = column
+        self.query = check_subquery(query)
+
+    def compile(self, ctx: ParamCollector) -> str:
+        """Return `col IN (SELECT ...)`."""
+        return f"{self.column.compile(ctx)} IN ({_subquery_sql(self.query, ctx)})"
+
+
+class Exists(Expr):
+    """`EXISTS (SELECT ...)`; build it with `exists()`."""
+
+    __slots__ = ("query",)
+
+    def __init__(self, query: Any) -> None:
+        """Test whether `query` gives at least one row."""
+        self.query = check_subquery(query, one_column=False)
+
+    def compile(self, ctx: ParamCollector) -> str:
+        """Return `EXISTS (SELECT ...)`."""
+        return f"EXISTS ({_subquery_sql(self.query, ctx)})"
+
+
+def exists(query: Any) -> Exists:
+    """SQL `EXISTS (SELECT ...)`: true when `query` gives at least one row.
+
+    Columns of the enclosing query may be used inside `query` (a correlated
+    subquery). Combine it with `~`, `&` and `|`, and use it in `where()`.
+    """
+    return Exists(query)
 
 
 class And(Expr):

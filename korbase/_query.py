@@ -22,8 +22,10 @@ from korbase._expr import (
     ParamCollector,
     RelRef,
     Scalar,
+    ScalarSub,
     Value,
     _numeric_type,
+    _scalar_type,
     compile_expr,
 )
 from korbase._ident import KorbaseError, quote_ident
@@ -347,6 +349,7 @@ class Select(_Ordered[M]):
 
     def _build(self, ctx: ParamCollector) -> str:
         """Return the `SELECT` statement."""
+        check_query(self, ctx)
         t = self._table()
         names = ", ".join(f"{t}.{quote_ident(c.name)}" for c in self._meta.columns)
         return _finish(self, f"{_select(self)}{names} FROM {t}", ctx)
@@ -387,7 +390,7 @@ class SelectJoin(_Ordered[Any], Generic[R]):
 
     def _build(self, ctx: ParamCollector) -> str:
         """Return the `SELECT` statement."""
-        check_query(self)
+        check_query(self, ctx)
         sql = f"{_select(self)}{select_names(self._meta, self._joins)} FROM {from_sql(self._meta, self._joins, ctx)}"
         return _finish(self, sql, ctx)
 
@@ -422,11 +425,16 @@ def _refs(node: Any) -> list[Column[Any]]:
     return found
 
 
-def check_query(query: Any) -> None:
-    """Raise `KorbaseError` if filters or orders use a table that is not in the query."""
+def check_query(query: Any, ctx: ParamCollector) -> None:
+    """Raise `KorbaseError` if filters or orders use a table that is not in the query.
+
+    Tables of enclosing queries (`ctx.visible`) are allowed, for correlated
+    subqueries. Afterwards `ctx.visible` holds the tables this query sees.
+    """
     nodes = [n for n in (query._where, getattr(query, "_having", None)) if n is not None]
     nodes += list(getattr(query, "_columns", ())) + list(query._orders)
-    allowed = table_names(query._meta, query._joins)
+    allowed = ctx.visible | table_names(query._meta, query._joins)
+    ctx.visible = frozenset(allowed)
     for col in (c for node in nodes for c in _refs(node)):
         if col.ref not in allowed:
             raise KorbaseError(f"column {col.ref}.{col.name} is from a table that is not in the query")
@@ -476,6 +484,17 @@ class SelectColumns(_Ordered[Any], Generic[R]):
             having = _cond(having, expr)
         return self._replace(_having=having)
 
+    def scalar(self: SelectColumns[tuple[X1]]) -> ScalarSub[X1 | None]:
+        """Use this one-column query as a single value inside another query.
+
+        The result is `NULL` when the query gives no row, so its type is
+        optional. Use `order_by(...)` and `limit(1)` to pick one row, and
+        columns of the enclosing query to correlate it.
+        """
+        if len(self._columns) != 1:
+            raise KorbaseError("scalar() needs a query with exactly one column")
+        return ScalarSub(self, _item_type(self._columns[0]))
+
     def _validate(self) -> None:
         """Raise `KorbaseError` if the columns, grouping and `having` do not fit together."""
         if not self._columns:
@@ -508,7 +527,7 @@ class SelectColumns(_Ordered[Any], Generic[R]):
     def _build(self, ctx: ParamCollector) -> str:
         """Return the `SELECT` statement."""
         self._validate()
-        check_query(self)
+        check_query(self, ctx)
         names = ", ".join(compile_expr(c, ctx) for c in self._columns)
         sql = f"{_select(self)}{names} FROM {from_sql(self._meta, self._joins, ctx)}"
         return _finish(self, sql, ctx, lambda: self._group_sql(ctx) + self._having_sql(ctx))
@@ -517,6 +536,13 @@ class SelectColumns(_Ordered[Any], Generic[R]):
         """Build the `Compiled` of this query, with the per-item decode columns."""
         done = super()._compile_for(dialect)
         return replace(done, outputs=tuple(_source(c) for c in self._columns))
+
+
+def _item_type(item: Any) -> Any:
+    """Return the Python type of one selected item, `None` when unknown."""
+    if isinstance(item, Aggregate):
+        return int if item.kind == "count" else float if item.kind == "avg" else _scalar_type(item.column)
+    return _scalar_type(item) if isinstance(item, Column) else item.py_type
 
 
 def _used_columns(item: Any) -> tuple[Column[Any], ...]:
@@ -660,6 +686,7 @@ class Update(_Filtered[M]):
             raise KorbaseError("update needs .set(...)")
         if self._where is None and not self._all:
             raise KorbaseError("update without where; call .all_rows() to confirm")
+        ctx.visible = frozenset((self._meta.name,))
         sets = ", ".join(f"{quote_ident(k)} = {_set_sql(v, ctx)}" for k, v in self._set.items())
         return f"UPDATE {self._table()} SET {sets}" + _where(self, ctx) + self._tail()
 
@@ -695,6 +722,7 @@ class Delete(_Filtered[M]):
         """Return the `DELETE` statement."""
         if self._where is None and not self._all:
             raise KorbaseError("delete without where; call .all_rows() to confirm")
+        ctx.visible = frozenset((self._meta.name,))
         return f"DELETE FROM {self._table()}" + _where(self, ctx) + self._tail()
 
 
