@@ -19,7 +19,7 @@ A model is a msgspec `Struct`, a dataclass or a `TypedDict`, decorated with
 `@table`. Markers go in `Annotated`: `PK()`, `FK("users.id")`, `Unique()`,
 `Default(0)` or `Default(sql="now()")`, `SqlType("varchar(80)")`. Table
 options: `@table("name", indexes=(Index("a", "b", unique=True),))`. A
-single integer `PK()` is an identity column. `Optional[X]` means nullable.
+single integer `PK()` is an identity column. `Index("lower(name)", unique=True)` indexes `lower()` or `upper()` of one column, for case-insensitive uniqueness. `Optional[X]` means nullable.
 
 ```python
 from typing import Annotated, Optional

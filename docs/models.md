@@ -58,7 +58,7 @@ dataclass, put `@table` above `@dataclass`. Any other class raises
 | `Default(value)` or `Default(sql=...)` | a field | The column default. |
 | `SqlType("...")` | a field | Overrides the SQL type. |
 | `Rel("field")` | a field | A relation, not a column. See [Relations](relations.md). |
-| `Index(*columns, unique=False, name=None, where=None)` | `table(..., indexes=(...))` | An [index](glossary.md#index) over one or more columns. It makes lookups on them faster. `where` makes it a partial index. |
+| `Index(*columns, unique=False, name=None, where=None)` | `table(..., indexes=(...))` | An [index](glossary.md#index) over one or more columns, or over `lower()` or `upper()` of one column. It makes lookups on them faster. `where` makes it a partial index. |
 
 ### Primary keys
 
@@ -120,6 +120,40 @@ repeat the condition, such as `WHERE due IS NOT NULL`, for the database to use i
   it again with the new predicate.
 - The generated name ignores `where`. Two indexes on the same columns get the
   same name, and the database rejects the second one. Give one of them `name=`.
+
+### Expression indexes
+
+An entry of `Index` can be `lower(column)` or `upper(column)` instead of a
+column name. The index then covers the lower-case or upper-case form of the
+column. This gives case-insensitive uniqueness:
+
+```python
+import dataclasses
+from typing import Annotated
+
+from korbase import PK, Index, table
+
+
+@table("accounts", indexes=(Index("lower(username)", unique=True),))
+@dataclasses.dataclass
+class Account:
+    id: Annotated[int, PK()]
+    username: str
+```
+
+Now `Ann` and `ann` cannot both exist.
+
+- Only `lower()` or `upper()` of one column is accepted. Spaces are fine, so
+  `LOWER( name )` is `lower(name)`. Any other entry, such as `trim(name)`,
+  `lower(upper(name))` or `lower(a) || 'x'`, raises `KorbaseError` when the
+  model is declared. korbase reads each index back from the database to compare
+  it with the model, and it can only do that exactly for these two forms.
+- An expression can be mixed with plain columns: `Index("org_id", "lower(email)")`.
+- The generated name is `<table>_lower_<column>_idx`. For `lower(username)`
+  on `accounts`, it is `accounts_lower_username_idx`. `name=` replaces it.
+- A query uses the index only when it repeats the same expression, for example
+  `lower(cols(Account).username) == lower(param("u"))`, or
+  `lower(cols(Account).username).like(...)`.
 
 ### Nullability
 

@@ -16,6 +16,8 @@ _NAMED = re.compile(
     rf"CONSTRAINT\s+({_IDENT})\s+(PRIMARY\s+KEY|UNIQUE|FOREIGN\s+KEY)\s*\(([^)]*)\)",
     re.IGNORECASE,
 )
+_PLAIN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_FUNC = re.compile(rf"(lower|upper)\(\s*({_IDENT})\s*\)", re.IGNORECASE)
 _TABLES = (
     "SELECT name, sql FROM sqlite_schema WHERE type = 'table' "
     "AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name <> 'korbase_migrations' ORDER BY name"
@@ -27,6 +29,7 @@ class LiteTable(Table):
     """A SQLite table that also records what a rebuild would drop: its triggers and any CHECK."""
 
     triggers: tuple[str, ...] = ()
+    unmanaged_indexes: tuple[str, ...] = ()
     has_check: bool = False
 
 
@@ -105,23 +108,70 @@ async def _where(conn: Conn, index: str) -> str | None:
     return (_predicate(rows[0][0]) or None) if rows and rows[0][0] else None
 
 
+def _split_keys(sql: str) -> list[str]:
+    """Split the column list of a `CREATE INDEX` statement at its top-level commas."""
+    m = re.search(rf"\bON\s+(?:{_IDENT})\s*\(", sql, re.IGNORECASE)
+    if m is None:
+        return []
+    parts, depth, start, quote = [], 1, m.end(), ""
+    for i in range(m.end(), len(sql)):
+        ch = sql[i]
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "\"'`[":
+            quote = "]" if ch == "[" else ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return [*parts, sql[start:i]]
+        elif ch == "," and depth == 1:
+            parts.append(sql[start:i])
+            start = i + 1
+    return []
+
+
+def _expression(text: str) -> str | None:
+    """Return `lower(col)` or `upper(col)` for a simple expression key, else None."""
+    m = _FUNC.fullmatch(text.strip())
+    col = _unquote(m.group(2)) if m else ""
+    return f"{m.group(1).lower()}({col})" if m and _PLAIN.fullmatch(col) else None
+
+
+async def _entries(conn: Conn, index: str) -> list[str] | None:
+    """Return the normalised entries of an index, or None when it has an expression korbase cannot write."""
+    cols = await _index_columns(conn, index)
+    if None not in cols:
+        return list(cols)  # type: ignore[arg-type]
+    rows = await conn.fetch("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?", [index], tuple)
+    parts = _split_keys(rows[0][0]) if rows and rows[0][0] else []
+    if len(parts) != len(cols):
+        return None
+    out = [c or _expression(p) for c, p in zip(cols, parts, strict=True)]
+    return None if None in out else out  # type: ignore[return-value]
+
+
 async def _keys(
     conn: Conn, table: str, names: dict[tuple[str, tuple[str, ...]], str]
-) -> tuple[list[tuple[str, tuple[str, ...]]], list[Index]]:
-    """Read the unique constraints and the plain indexes of one table."""
+) -> tuple[list[tuple[str, tuple[str, ...]]], list[Index], tuple[str, ...]]:
+    """Read the unique constraints, the managed indexes and the names of the unmanaged indexes of one table."""
     uniques: list[tuple[str, tuple[str, ...]]] = []
     indexes: list[Index] = []
+    unmanaged: list[str] = []
     for r in await _pragma(conn, "index_list", table):
-        cols = await _index_columns(conn, r[1])
-        if r[3] == "pk" or None in cols:
+        if r[3] == "pk":
             continue
-        if r[3] == "u":
-            key = tuple(c for c in cols if c)
+        entries = await _entries(conn, r[1])
+        if entries is None:
+            unmanaged.append(r[1])
+        elif r[3] == "u":
+            key = tuple(entries)
             uniques.append((names.get(("UNIQUE", key), f"{table}_{'_'.join(key)}_key"), key))
         else:
             where = await _where(conn, r[1]) if r[4] else None
-            indexes.append(Index(r[1], tuple(c for c in cols if c), bool(r[2]), where))
-    return sorted(uniques), sorted(indexes, key=lambda i: i.name)
+            indexes.append(Index(r[1], tuple(entries), bool(r[2]), where))
+    return sorted(uniques), sorted(indexes, key=lambda i: i.name), tuple(sorted(unmanaged))
 
 
 async def _foreign_keys(
@@ -156,7 +206,7 @@ async def inspect_sqlite(conn: Conn) -> Snapshot:
     for name, sql in tables:
         names = _named_constraints(sql)
         pk = pks[name]
-        uniques, indexes = await _keys(conn, name, names)
+        uniques, indexes, unmanaged = await _keys(conn, name, names)
         result[name] = LiteTable(
             name=name,
             columns=tuple(cols[name][0]),
@@ -166,6 +216,7 @@ async def inspect_sqlite(conn: Conn) -> Snapshot:
             uniques=tuple(uniques),
             indexes=tuple(indexes),
             triggers=await _triggers(conn, name),
+            unmanaged_indexes=unmanaged,
             has_check=_has_check(sql),
         )
     return Snapshot(result)

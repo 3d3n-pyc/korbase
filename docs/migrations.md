@@ -130,6 +130,8 @@ A statement that can lose data or fail on existing rows gets a `-- korbase:revie
 
 On SQLite, `make` also writes table rebuilds for changes SQLite cannot `ALTER`. A rebuild carries a review line only when the copy can lose data: a type change (copied with `CAST`), a column that becomes `NOT NULL`, a dropped column, or a new `NOT NULL` column without a default. Before you delete the line, check the data with a `SELECT`: `CAST` turns text that is not a clean number into `0` or another number and does not fail. See [Table rebuilds](sqlite.md#table-rebuilds).
 
+A rebuild recreates only the indexes your models declare. An expression index that korbase does not manage (anything other than `lower()` or `upper()` of one column, such as `(a + b)`, created by hand) is lost in the copy, so the file gets a review line `unmanaged index "x"` naming it. Write the `CREATE INDEX` for it in the file, then delete the line.
+
 Then run `apply` again. If a file fails half way, its changes are rolled back and the error names the file. Files before it stay applied. Fix the file or the database, then run `apply` again.
 
 ## Tests
@@ -155,7 +157,7 @@ The tests of this workflow are in `tests/test_migrate.py` and `tests/test_apply.
 
 **Ordering.** Statements are sorted so they can run. First: create tables, add columns, alter columns, change keys, add foreign keys, add indexes. Then the drops: foreign keys, indexes and constraints, columns, and tables last. A foreign key held up by a primary key change is dropped first and added back. Identical statements appear once.
 
-**Tables korbase does not manage.** By default `make` looks only at the tables your models define. A table in `public` that no model names is ignored, so a shared database does not fill your files with drops of other tools' tables. Inside a table your models do define, an index that is not in your models is still dropped, flagged for review.
+**Tables korbase does not manage.** By default `make` looks only at the tables your models define. A table in `public` that no model names is ignored, so a shared database does not fill your files with drops of other tools' tables. Inside a table your models do define, an index that is not in your models is still dropped, flagged for review. The exception is an expression index (`lower()` or `upper()` of a column) that you created by hand: `make` leaves it alone and never drops it.
 
 The cost is that deleting a model no longer drops its table. To drop it, run `make --all-tables` (or `make(..., all_tables=True)`). That compares the whole `public` schema, so the file then holds a flagged `DROP TABLE` for the removed model and for every other table the models do not know. Keep the lines you want and delete the rest before you apply. `dev` has no such option: it never drops a removed model's table. The `korbase_migrations` table is always left out. Only ordinary and partitioned tables are read: views and other objects are not.
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from korbase._ddl import _cols
+from korbase._ddl import _cols, _index_target
 from korbase._dialect import PG, Dialect
 from korbase._dialect import SQLITE as LITE
 from korbase._ident import quote_ident
@@ -75,7 +75,7 @@ def _index_sql(table: str, idx: Index) -> str:
     """Return the statement that creates an index."""
     unique = "UNIQUE " if idx.unique else ""
     where = f" WHERE {idx.where}" if idx.where else ""
-    return f"CREATE {unique}INDEX {quote_ident(idx.name)} ON {quote_ident(table)} ({_cols(idx.columns)}){where}"
+    return f"CREATE {unique}INDEX {quote_ident(idx.name)} ON {quote_ident(table)} ({_index_target(idx.columns)}){where}"
 
 
 def _norm_index(idx: Index) -> Index:
@@ -206,6 +206,7 @@ def _lost_reviews(cur: Table, des: Table) -> tuple[str, ...]:
     """Return a review line per object the rebuild drops: unmanaged indexes, triggers, CHECK constraints."""
     t, kept = des.name, {i.name for i in des.indexes}
     out = [f'index "{i.name}"' for i in cur.indexes if i.name not in kept]
+    out += [f'unmanaged index "{n}"' for n in getattr(cur, "unmanaged_indexes", ())]
     out += [f'trigger "{n}"' for n in getattr(cur, "triggers", ())]
     if getattr(cur, "has_check", False):
         out.append("CHECK constraint")
