@@ -1,6 +1,6 @@
 # For AI assistants
 
-korbase is new and in alpha. AI assistants know little about it and may get
+korbase is new. AI assistants know little about it and may get
 its API wrong. Give them the material below.
 
 ## The agent skill

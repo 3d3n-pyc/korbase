@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
+
+First stable release. Since the last alpha, korbase adds subqueries, CASE expressions, CTEs (including recursive ones), DISTINCT, SQL functions, expression indexes, row locks, upsert, loading by composite key, date arithmetic and the korpg driver for Postgres, and fixes the issues found by the security review. Details below.
 
 ### Added
 
-- korpg driver: `postgresql+korpg://` (or `postgres+korpg://`) DSNs use korpg instead of asyncpg, installed with `pip install --pre "korbase[korpg]"`. It uses korpg's pool (`max_size=` as with asyncpg), and its transactions and errors map to the same korbase errors. `postgresql://` DSNs keep asyncpg. Without korpg installed, `connect` raises `KorbaseError` telling you to install `korbase[korpg]`. No upgrade needed. See `docs/transactions.md`.
+- korpg driver: `postgresql+korpg://` (or `postgres+korpg://`) DSNs use korpg instead of asyncpg, installed with `pip install "korbase[korpg]"`. It uses korpg's pool (`max_size=` as with asyncpg), and its transactions and errors map to the same korbase errors. `postgresql://` DSNs keep asyncpg. Without korpg installed, `connect` raises `KorbaseError` telling you to install `korbase[korpg]`. No upgrade needed. See `docs/transactions.md`.
 - SQL functions and CASE: `lower()`, `upper()`, `length()`, `coalesce()`, `now()`, `func("name", *args, type=...)` for any other function, and `case((cond, value), ..., else_=...)`, usable in `columns()`, `where()`, `order_by()` and `update().set()`. `.distinct()` gives `SELECT DISTINCT`, and `like()` and `ilike()` take `escape=`. `KorbaseError` for a function alone in `where()`, an expression in insert or upsert values, and a function in `group_by()`. No upgrade needed. See `docs/queries.md`.
 - Aliases and self-joins: `alias(Model, "name")`, `cols(alias)` and `join(alias, on=...)`. A self-join without an alias raises `KorbaseError`. Subqueries: `col.in_(query)`, `exists(query)`, `~exists(query)` and `query.scalar()`, correlated with the outer query, usable in `columns()`, `where()`, `order_by()`, `update().set()` and `delete().where()`. Parameters inside a subquery are numbered with the others. No upgrade needed. See `docs/queries.md`.
 - Dates and times: `c.created + timedelta(days=7)` and `c.at - timedelta(hours=1)` on `datetime` and `date` columns, also with the `timedelta` on the left or in `param()`, usable in `where()`, `columns()`, `order_by()` and `update().set()`. A `date` takes whole days only. Time columns, `date - date`, `datetime - datetime`, `timedelta - column` and any operand that is not a `timedelta` raise `KorbaseError`. No upgrade needed. See `docs/queries.md`.

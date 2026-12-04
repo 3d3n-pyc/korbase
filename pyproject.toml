@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "korbase"
-version = "0.1.0a6"
+version = "0.1.0"
 description = "Async ORM for Postgres and SQLite, built the Korvex way."
 requires-python = ">=3.10"
 readme = "README.md"
@@ -12,7 +12,7 @@ license = { text = "MIT" }
 authors = [{ name = "Maxime Lefevre" }]
 keywords = ["orm", "async", "postgres", "sqlite", "sql", "database"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Framework :: AsyncIO",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
@@ -34,14 +34,14 @@ Source = "https://github.com/3d3n-pyc/korbase"
 Changelog = "https://github.com/3d3n-pyc/korbase/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-korpg = ["korpg>=0.2"]
+korpg = ["korpg>=0.3"]
 asyncpg = ["asyncpg>=0.30"]
 korvex = ["korvex>=1.0.0rc5"]
 
 [dependency-groups]
 dev = [
     "asyncpg>=0.30",
-    "korpg>=0.2",
+    "korpg>=0.3",
     "korvex>=1.0.0rc5",
     "msgspec",
     "pyright>=1.1.400",

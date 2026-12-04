@@ -1,6 +1,6 @@
 # Korvex
 
-**Use this when** you build a web app with Korvex and want a database in your handlers, with one transaction per request. korbase opens a shared set of connections (a [connection pool](glossary.md#connection-pool)) when the app starts. Each request can then borrow one and run in a [transaction](glossary.md#transaction). Install it with `pip install --pre "korbase[korvex]"`.
+**Use this when** you build a web app with Korvex and want a database in your handlers, with one transaction per request. korbase opens a shared set of connections (a [connection pool](glossary.md#connection-pool)) when the app starts. Each request can then borrow one and run in a [transaction](glossary.md#transaction). Install it with `pip install "korbase[korvex]"`.
 
 ## Setup
 
