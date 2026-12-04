@@ -76,7 +76,9 @@ if the file is stale. Keyword filters `.where(title=...)` are runtime only.
 
 Also `.offset()`, `like`, `ilike`, `in_`, `is_not_null`, `.desc()`.
 `upsert(M).on_conflict("col").values(...)` updates the other columns on a
-clash. Guards: `update` and `delete` raise without `.where(...)` unless you
+clash. `.set(n=cols(M).n + excluded(M).n)` picks the columns a clash updates
+(`excluded(M)` is the new row), and `.do_nothing()` keeps the old row, like
+`INSERT OR IGNORE`. Guards: `update` and `delete` raise without `.where(...)` unless you
 call `.all_rows()`; `insert` and `upsert` need `.values(...)` or `.rows(...)`.
 `.rows([{"a": 1}, {"a": 2}])` writes many rows in one statement, in order;
 every dict has the same keys, at most 32766 values per call.
