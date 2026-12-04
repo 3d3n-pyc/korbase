@@ -1,10 +1,29 @@
 # Testing
 
-**Use this when** you want automated tests (pytest, for example) for code that uses korbase.
+Use this page to write automated tests (pytest, for example) for code that uses korbase. They should run against a real database, not a fake one, so you test what really happens. Each test works inside a [transaction](glossary.md#transaction) that is [rolled back](glossary.md#rollback) at the end, so the next test starts with no leftover data.
 
-## The idea
+## The simplest test
 
-A test should not need a fake database. korbase tests run against a real database, so you test what really happens. For fast tests with no Docker, use SQLite: `sqlite::memory:` (or a file in pytest's `tmp_path`) gives each test its own empty database, and the same `create_all(db, models)` call works (see [SQLite](sqlite.md#going-further)). Use Postgres when you need its behaviour: its richer types, `ILIKE` on non-ASCII text, many writers at once. This page uses Postgres. Two tricks keep this fast and clean. The tables are created once for the whole run. Each test then works inside a [transaction](glossary.md#transaction) that is [rolled back](glossary.md#rollback) at the end, so the next test starts with no leftover data.
+This test uses SQLite, so it needs no Docker and no server. It makes an empty database in memory, adds a row, and checks it.
+
+```python
+import asyncio
+
+from korbase import Database
+
+
+async def check() -> None:
+    async with await Database.connect("sqlite::memory:") as db:
+        await db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+        await db.execute("INSERT INTO users (name) VALUES (?)", "Ada")
+        assert len(await db.fetch("SELECT id FROM users")) == 1
+
+
+def test_users() -> None:
+    asyncio.run(check())
+```
+
+`sqlite::memory:` (or a file in pytest's `tmp_path`) gives each test its own empty database, and the same `create_all(db, models)` call works (see [SQLite](sqlite.md#in-depth)). Use Postgres when you need its behaviour: its richer types, `ILIKE` on non-ASCII text, many writers at once. The rest of this page uses Postgres. The tables are created once for the whole run, then each test rolls back.
 
 ## A disposable Postgres
 
@@ -103,7 +122,7 @@ def test_users_route() -> None:
 
 The `with` block starts the app, which opens the pool, and stops it at the end. A route with `Depends(kdb.transaction)` commits when it returns, so a rollback does not undo its writes. Clear those tables before such a test, with `TRUNCATE users, posts RESTART IDENTITY CASCADE`.
 
-## Going further
+## In depth
 
 ### Isolation between tests
 - A rollback undoes rows, not counters. Identity values (the numbers of an auto `id`) keep growing. Do not assert on generated ids, or use `TRUNCATE ... RESTART IDENTITY`.

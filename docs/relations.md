@@ -3,21 +3,14 @@
 **Use this when** you want a row to carry the rows it is linked to: a post
 with its author, or a user with their posts.
 
-## The idea
-
 Two tables are linked by a [foreign key](glossary.md#foreign-key): a post
 stores the `id` of its author. A [relation](glossary.md#relation) is a field on
 your model that holds the linked rows themselves, so `post.author.name` works
 and you do not look the author up by hand. A relation is not a column, so
-nothing is stored for it.
-
-Loading links badly causes the [N+1 queries](glossary.md#n1-queries) problem.
-Say you fetch 100 posts (1 query), then ask for the author of each post (100
-more queries). That is 101 round trips to the database, and it gets slower as
-the list grows. Korbase avoids it: a relation is filled by one extra query for
-all the rows at once, so 100 posts with their authors take 2 queries. A
-relation is loaded only when you ask for it with `.load()`. To read columns
-of two tables in one query instead, see [Joins](#joins).
+nothing is stored for it. A relation is loaded only when you ask for it with
+`.load()`, and one extra query fills it for all the rows at once: see
+[One query per relation](#one-query-per-relation). To read columns of two
+tables in one query instead, see [Joins](#joins).
 
 ## Declare a relation
 
@@ -84,6 +77,9 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+This prints each post title with the name of its author, then the number of
+posts of each user.
+
 - A relation you did not load keeps its default. Give each relation field a
   default, as the models do.
 - A many-to-one field is `None` when the foreign key is `NULL` or no row
@@ -134,12 +130,8 @@ for user, post in rows:
 
 A user with three posts is three rows, and a user with none is one row with
 `post` set to `None`. Korbase decides a model is missing when all of its
-primary key columns are `NULL`.
-
-With `.columns()` after a `left_join`, columns of the joined table can be
-`None` even though they are typed as the column type, because types cannot see
-the join side: `select(User).left_join(Post).columns(U.name, P.title)` types
-`title` as `str`, but it is `None` for a user with no post.
+primary key columns are `NULL`. For `.columns()` after a `left_join`, see
+[Columns after a left join](#columns-after-a-left-join).
 
 ### Which columns are joined
 
@@ -185,7 +177,8 @@ rows = await db.run(q)   # [("Ada", 2), ("Bob", 1), ("Cy", 0)]
 
 ### Three tables
 
-A join can be followed by one more, so a query has at most two joins. The
+A join can be followed by one more, so a query has at most two joins (see
+[What joins refuse](#what-joins-refuse)). The
 second one looks for its foreign key in all the tables already in the query.
 
 ```python
@@ -194,21 +187,6 @@ rows = await db.run(select(Post).join(User).left_join(Comment))
 
 This assumes a `Comment` model with a foreign key to `posts`. Each row is a
 `tuple[Post, User, Comment | None]`.
-
-### What Korbase refuses
-
-These raise `KorbaseError`:
-
-- `.join(Model)` when no foreign key links the table to the query, or when
-  several do. Pass `on=`.
-- The same table twice, a self-join such as `select(User).join(User)`.
-  Use [raw SQL](transactions.md) for that.
-- A third join.
-- `.load()` before a join. After a join there is no `.load()` at all.
-
-Also, `db.run()` and `db.first()` take a join, but `db.value()` does not:
-a row of models is not a single value. `db.value()` still works on a
-`.columns()` query, with or without a join.
 
 ### Join or load
 
@@ -229,9 +207,15 @@ A join repeats the first row once for each match, so a user with 100 posts
 is 100 rows. A join does not fill `Rel` fields: `post.author` stays at its
 default.
 
-## Going further
+## In depth
 
 ### One query per relation
+
+Loading links badly causes the [N+1 queries](glossary.md#n1-queries) problem.
+Say you fetch 100 posts (1 query), then ask for the author of each post (100
+more queries). That is 101 round trips to the database, and it gets slower as
+the list grows. Korbase avoids it: a relation is filled by one extra query for
+all the rows at once, so 100 posts with their authors take 2 queries.
 
 Each relation costs one extra query, not one per row. For
 `select(Post).order_by(P.id.asc()).load(P.author)`, Korbase runs:
@@ -304,5 +288,27 @@ class Note:
 - Korbase fetches the matching rows in batches, with a condition such as
   `(org_id, user_id) IN (...)`, so a large load works. A relation with many
   keys can take more than one extra query.
+
+### What joins refuse
+
+These raise `KorbaseError`:
+
+- `.join(Model)` when no foreign key links the table to the query, or when
+  several do. Pass `on=`.
+- The same table twice, a self-join such as `select(User).join(User)`.
+  Use [raw SQL](transactions.md) for that.
+- A third join.
+- `.load()` before a join. After a join there is no `.load()` at all.
+
+Also, `db.run()` and `db.first()` take a join, but `db.value()` does not:
+a row of models is not a single value. `db.value()` still works on a
+`.columns()` query, with or without a join.
+
+### Columns after a left join
+
+With `.columns()` after a `left_join`, columns of the joined table can be
+`None` even though they are typed as the column type, because types cannot see
+the join side: `select(User).left_join(Post).columns(U.name, P.title)` types
+`title` as `str`, but it is `None` for a user with no post.
 
 **Next:** [Transactions and raw SQL](transactions.md)
