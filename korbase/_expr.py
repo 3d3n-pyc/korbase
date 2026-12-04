@@ -204,6 +204,10 @@ def _condition(node: Any) -> Any:
     return node
 
 
+class WholeDays(timedelta):
+    """Marker in a param's allowed types: a `timedelta` of whole days (for a `date` column)."""
+
+
 def _column_type(column: Column[Any]) -> Any:
     """Return the column's Python type without `Optional`, `None` when the table has no such column."""
     for meta in column.table.columns:
@@ -332,8 +336,9 @@ def _temporal_result(op: str, left: Any, right: Any) -> Any:
 def _delta_slot(delta: Any, tp: Any, ctx: ParamCollector) -> str:
     """Bind a delta and return its placeholder: days (date) or microseconds, `param` as given."""
     if isinstance(delta, Param):
+        allowed = (WholeDays,) if tp is date else (timedelta,)
         known = ctx.arith.get(delta.name)
-        ctx.arith[delta.name] = (timedelta,) if known is None else tuple(t for t in known if t is timedelta)
+        ctx.arith[delta.name] = allowed if known is None else tuple(t for t in known if t in allowed)
         return ctx.add(delta)
     return ctx.add(Value(delta.days if tp is date else delta // timedelta(microseconds=1)))
 

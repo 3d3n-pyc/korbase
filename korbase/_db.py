@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import timedelta
 from typing import Any, Optional, TypeVar, Union, overload
 
 from korbase._backend import Backend, Conn, Pool
@@ -16,7 +17,7 @@ from korbase._build import (
     validating_builder,
 )
 from korbase._dialect import PG, Dialect
-from korbase._expr import Param
+from korbase._expr import Param, WholeDays
 from korbase._ident import KorbaseError
 from korbase._query import (
     Compiled,
@@ -63,6 +64,10 @@ def _name_error(names: frozenset[str], params: dict[str, Any]) -> None:
 def _check_arith_param(name: str, value: Any, allowed: tuple[type, ...]) -> None:
     """Raise if `value` is not of a type `allowed` next to the column it is used with."""
     kind = type(value)
+    if WholeDays in allowed and kind is timedelta:
+        if value.seconds or value.microseconds:
+            raise KorbaseError(f"param {name!r} shifts a date column: it must be a whole number of days")
+        return
     if kind not in allowed:
         raise KorbaseError(
             f"param {name!r} is a {kind.__name__}, but it is used in arithmetic with a column "

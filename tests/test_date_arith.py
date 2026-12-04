@@ -11,7 +11,7 @@ from typing import Annotated, Any, Optional
 
 import pytest
 
-from korbase import PK, Database, KorbaseError, cols, insert, select, table
+from korbase import PK, Database, KorbaseError, cols, insert, select, table, update
 from korbase._dialect import PG, SQLITE
 from korbase._expr import param
 
@@ -156,15 +156,6 @@ def run_db(fn: Callable[[Database], Awaitable[None]], dsn: str) -> None:
     asyncio.run(main())
 
 
-def as_py(value: Any) -> Any:
-    """Return a selected date or datetime; SQLite hands arithmetic results back as text."""
-    return (
-        datetime.fromisoformat(value)
-        if isinstance(value, str) and "T" in value
-        else (date.fromisoformat(value) if isinstance(value, str) else value)
-    )
-
-
 def random_datetime(rng: random.Random) -> datetime:
     base = datetime(1900, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=rng.randrange(0, 4_600_000_000))
     return base.replace(microsecond=rng.randrange(0, 1_000_000))
@@ -193,7 +184,7 @@ def test_datetime_shift_matches_python(backend_dsn: str) -> None:
         for sign in (1, -1):
             for i, (v, dl) in enumerate(zip(values, deltas, strict=True)):
                 row = await db.run(select(Shift).columns(S.at + dl if sign == 1 else S.at - dl).where(id=i))
-                assert as_py(row[0][0]) == v + sign * dl, (v, dl)
+                assert row[0][0] == v + sign * dl, (v, dl)
 
     run_db(body, backend_dsn)
 
@@ -209,7 +200,7 @@ def test_datetime_shift_param_and_order(backend_dsn: str) -> None:
         rows = await db.run(select(Shift).columns(S.id, S.at + param("d")).order_by((S.at + param("d")).asc()), d=delta)
         expected = sorted(range(len(values)), key=lambda i: values[i] + delta)
         assert [r[0] for r in rows] == expected
-        assert [as_py(r[1]) for r in rows] == [values[i] + delta for i in expected]
+        assert [r[1] for r in rows] == [values[i] + delta for i in expected]
         newer = await db.run(select(Shift).columns(S.id).where(S.at - delta > values[100]).order_by(S.id))
         assert [r[0] for r in newer] == [i for i, v in enumerate(values) if v - delta > values[100]]
 
@@ -230,7 +221,7 @@ def test_date_shift_matches_python(backend_dsn: str) -> None:
         for i, (v, dl) in enumerate(zip(days, shifts, strict=True)):
             plus = await db.run(select(Shift).columns(S.day + dl).where(id=i))
             minus = await db.run(select(Shift).columns(S.day - param("d")).where(id=i), d=dl)
-            assert as_py(plus[0][0]) == v + dl and as_py(minus[0][0]) == v - dl
+            assert plus[0][0] == v + dl and minus[0][0] == v - dl
 
     run_db(body, backend_dsn)
 
@@ -239,5 +230,32 @@ def test_param_must_be_timedelta(backend_dsn: str) -> None:
     async def body(db: Database) -> None:
         with pytest.raises(KorbaseError, match="timedelta"):
             await db.run(select(Shift).columns(S.at + param("d")), d=5)
+
+    run_db(body, backend_dsn)
+
+
+def test_update_set_shifted_datetime_and_date(backend_dsn: str) -> None:
+    at, day = datetime(2024, 2, 28, 23, 0, tzinfo=timezone.utc), date(2024, 2, 28)
+
+    async def body(db: Database) -> None:
+        await db.run(insert(Shift).values(id=1, at=at, day=day))
+        await db.run(update(Shift).set(at=S.at + DAY, day=S.day + param("d")).where(id=1), d=DAY)
+        row = await db.run(select(Shift).columns(S.at, S.day).where(id=1))
+        assert row[0] == (at + DAY, day + DAY)
+
+    run_db(body, backend_dsn)
+
+
+def test_update_set_wrong_temporal_type() -> None:
+    with pytest.raises(KorbaseError, match="cannot be set"):
+        update(Shift).set(day=S.at + DAY)
+    with pytest.raises(KorbaseError, match="cannot be set"):
+        update(Shift).set(at=S.day + DAY)
+
+
+def test_date_param_must_be_whole_days(backend_dsn: str) -> None:
+    async def body(db: Database) -> None:
+        with pytest.raises(KorbaseError, match="whole"):
+            await db.run(select(Shift).columns(S.day + param("d")), d=timedelta(hours=5))
 
     run_db(body, backend_dsn)
