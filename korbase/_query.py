@@ -7,11 +7,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import Any, Generic, Optional, TypeVar, Union, overload
+from typing import TYPE_CHECKING, Any, Generic, Optional, TypeVar, Union, overload
 
 from korbase._dialect import PG, Dialect
 from korbase._expr import (
     Aggregate,
+    Aliased,
     Arith,
     Case,
     Column,
@@ -50,6 +51,9 @@ __all__ = [
     "delete",
     "upsert",
 ]
+
+if TYPE_CHECKING:
+    from korbase._cte import Cte
 
 M = TypeVar("M")
 _Q = TypeVar("_Q", bound="_Query[Any]")
@@ -267,6 +271,14 @@ class _Ordered(_Filtered[M]):
         self._distinct = False
         self._lock: Optional[str] = None
 
+    def _body(self, ctx: ParamCollector) -> str:
+        """Return the `SELECT` statement, without any `WITH` clause."""
+        raise NotImplementedError
+
+    def _build(self, ctx: ParamCollector) -> str:
+        """Return the SQL text: a `WITH` clause when a CTE is used, then the `SELECT`."""
+        return with_sql(self, ctx) + self._body(ctx)
+
     def limit(self: _Q, value: Union[Param, int]) -> _Q:
         """Return at most `value` rows."""
         return self._replace(_limit=_paging(value))
@@ -353,26 +365,28 @@ class Select(_Ordered[M]):
         """Remember relations to load along with the rows."""
         return self._replace(_loads=self._loads + relations)
 
-    def join(self, model: type[X1], on: Optional[Expr] = None) -> SelectJoin[tuple[M, X1]]:
+    def join(self, model: Union[type[X1], Aliased[X1]], on: Optional[Expr] = None) -> SelectJoin[tuple[M, X1]]:
         """Join another table (`JOIN`); rows become tuples of models.
 
         Without `on`, the one foreign key between the tables is used.
         """
         return _start_join(self, model, False, on)
 
-    def left_join(self, model: type[X1], on: Optional[Expr] = None) -> SelectJoin[tuple[M, Optional[X1]]]:
+    def left_join(
+        self, model: Union[type[X1], Aliased[X1]], on: Optional[Expr] = None
+    ) -> SelectJoin[tuple[M, Optional[X1]]]:
         """Join another table (`LEFT JOIN`); its model is `None` when nothing matches."""
         return _start_join(self, model, True, on)
 
-    def _build(self, ctx: ParamCollector) -> str:
-        """Return the `SELECT` statement."""
+    def _body(self, ctx: ParamCollector) -> str:
+        """Return the `SELECT` statement, without any `WITH` clause."""
         check_query(self, ctx)
         t = self._table()
         names = ", ".join(f"{t}.{quote_ident(c.name)}" for c in self._meta.columns)
         return _finish(self, f"{_select(self)}{names} FROM {t}", ctx)
 
 
-def _start_join(query: Any, model: type[Any], left: bool, on: Any) -> Any:
+def _start_join(query: Any, model: Any, left: bool, on: Any) -> Any:
     """Turn a `Select` into a `SelectJoin` with its first join."""
     if query._loads:
         raise KorbaseError("load() cannot be combined with a join")
@@ -388,25 +402,25 @@ class SelectJoin(_Ordered[Any], Generic[R]):
         _check_orders(orders, (Column, Arith, Scalar, Order))
         return self._replace(_orders=self._orders + tuple(orders))
 
-    def _add_join(self, model: type[Any], left: bool, on: Any) -> Any:
+    def _add_join(self, model: Any, left: bool, on: Any) -> Any:
         """Return a copy with one more join."""
         join = make_join(self._meta, self._joins, model, left, on)
         return self._replace(_joins=self._joins + (join,))
 
     def join(
-        self: SelectJoin[tuple[JA, JB]], model: type[JC], on: Optional[Expr] = None
+        self: SelectJoin[tuple[JA, JB]], model: Union[type[JC], Aliased[JC]], on: Optional[Expr] = None
     ) -> SelectJoin[tuple[JA, JB, JC]]:
         """Join a third table (`JOIN`); at most two joins are allowed."""
         return self._add_join(model, False, on)
 
     def left_join(
-        self: SelectJoin[tuple[JA, JB]], model: type[JC], on: Optional[Expr] = None
+        self: SelectJoin[tuple[JA, JB]], model: Union[type[JC], Aliased[JC]], on: Optional[Expr] = None
     ) -> SelectJoin[tuple[JA, JB, Optional[JC]]]:
         """Join a third table (`LEFT JOIN`); at most two joins are allowed."""
         return self._add_join(model, True, on)
 
-    def _build(self, ctx: ParamCollector) -> str:
-        """Return the `SELECT` statement."""
+    def _body(self, ctx: ParamCollector) -> str:
+        """Return the `SELECT` statement, without any `WITH` clause."""
         check_query(self, ctx)
         sql = f"{_select(self)}{select_names(self._meta, self._joins)} FROM {from_sql(self._meta, self._joins, ctx)}"
         return _finish(self, sql, ctx)
@@ -440,6 +454,25 @@ def _refs(node: Any) -> list[Column[Any]]:
         if kid is not None and not isinstance(kid, (str, int, float)):
             found += _refs(kid)
     return found
+
+
+def ctes_of(query: Any) -> list[Any]:
+    """Return the CTEs the query reads from (its table and joins), once each, in order."""
+    found: list[Any] = []
+    for meta in [query._meta] + [j.meta for j in query._joins]:
+        cte = getattr(meta, "cte", None)
+        if cte is not None and cte not in found:
+            found.append(cte)
+    return found
+
+
+def with_sql(query: Any, ctx: ParamCollector) -> str:
+    """Return the `WITH ... ` clause for the CTEs the query uses, or an empty string."""
+    ctes = ctes_of(query)
+    if not ctes:
+        return ""
+    head = "WITH RECURSIVE " if any(c.step is not None for c in ctes) else "WITH "
+    return head + ", ".join(c.render(ctx) for c in ctes) + " "
 
 
 def check_query(query: Any, ctx: ParamCollector) -> None:
@@ -551,8 +584,8 @@ class SelectColumns(_Ordered[Any], Generic[R]):
             return ""
         return " HAVING " + compile_expr(self._having, ctx)
 
-    def _build(self, ctx: ParamCollector) -> str:
-        """Return the `SELECT` statement."""
+    def _body(self, ctx: ParamCollector) -> str:
+        """Return the `SELECT` statement, without any `WITH` clause."""
         self._validate()
         check_query(self, ctx)
         names = ", ".join(compile_expr(c, ctx) for c in self._columns)
@@ -843,9 +876,22 @@ class Upsert(Insert[M]):
         return f" ON CONFLICT ({cl}) DO UPDATE SET {sets}"
 
 
-def select(model: type[M]) -> Select[M]:
-    """Start a `SELECT` over all columns of `model`."""
+@overload
+def select(model: type[M]) -> Select[M]: ...
+@overload
+def select(model: Cte[M]) -> Select[M]: ...
+def select(model: Any) -> Any:
+    """Start a `SELECT` over all columns of `model`, or of a CTE made by `recursive()` or `cte()`."""
+    if isinstance(model, Aliased):
+        return _select_cte(model)
     return Select(model)
+
+
+def _select_cte(cte: Aliased[Any]) -> Select[Any]:
+    """Return a `SELECT` over the CTE `cte`; refuse a plain `alias()`."""
+    if getattr(cte.meta, "cte", None) is None:
+        raise KorbaseError("select() takes a model or a CTE, not an alias()")
+    return Select(cte.model)._replace(_meta=cte.meta)
 
 
 def insert(model: type[M]) -> Insert[M]:
