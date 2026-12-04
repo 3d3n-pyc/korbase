@@ -34,13 +34,14 @@ Source = "https://github.com/3d3n-pyc/korbase"
 Changelog = "https://github.com/3d3n-pyc/korbase/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-korpg = []
+korpg = ["korpg>=0.2"]
 asyncpg = ["asyncpg>=0.30"]
 korvex = ["korvex>=1.0.0rc5"]
 
 [dependency-groups]
 dev = [
     "asyncpg>=0.30",
+    "korpg>=0.2",
     "korvex>=1.0.0rc5",
     "msgspec",
     "pyright>=1.1.400",

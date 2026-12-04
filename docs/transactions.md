@@ -47,10 +47,25 @@ This creates a table, then inserts a user and renames it inside one transaction.
 
 ## Connect and close
 
-- `Database.connect(dsn)` opens the pool. A `postgresql://` DSN uses asyncpg, installed with `pip install --pre "korbase[asyncpg]"`. A `sqlite:` DSN uses the standard library `sqlite3` module and needs nothing more (see [SQLite](sqlite.md)). Pass `backend=` to use another [backend](glossary.md#backend).
-- Extra keyword arguments go to the backend. With asyncpg they go to `asyncpg.create_pool`, for example `min_size=1, max_size=10`. With SQLite they are `size=` and `busy_timeout_ms=`.
+- `Database.connect(dsn)` opens the pool. A `postgresql://` DSN uses asyncpg, installed with `pip install --pre "korbase[asyncpg]"`. A `postgresql+korpg://` DSN uses korpg: see [Choose a Postgres driver](#choose-a-postgres-driver). A `sqlite:` DSN uses the standard library `sqlite3` module and needs nothing more (see [SQLite](sqlite.md)). Pass `backend=` to use another [backend](glossary.md#backend).
+- Extra keyword arguments go to the backend. With asyncpg they go to `asyncpg.create_pool`, for example `min_size=1, max_size=10`. With korpg, `max_size=` sets the pool size. With SQLite they are `size=` and `busy_timeout_ms=`.
 - `validate=True` checks every row against its model with msgspec. It is off by default.
 - `await db.close()` closes the pool. `async with await Database.connect(dsn) as db:` closes it on exit.
+
+### Choose a Postgres driver
+
+korbase can talk to Postgres through two [drivers](glossary.md#driver): asyncpg, and [korpg](https://3d3n-pyc.github.io/korpg/), a Postgres driver from the same author. The start of the DSN picks one. Everything else in your code stays the same.
+
+| DSN starts with | Driver | Install |
+| --- | --- | --- |
+| `postgresql://` or `postgres://` | asyncpg | `pip install --pre "korbase[asyncpg]"` |
+| `postgresql+korpg://` or `postgres+korpg://` | korpg | `pip install --pre "korbase[korpg]"` |
+
+```python
+db = await Database.connect("postgresql+korpg://user:pw@localhost/mydb", max_size=5)
+```
+
+This opens a pool of at most 5 connections through korpg. Queries, transactions, savepoints, row locks and errors work as on asyncpg. If korpg is not installed, `connect` raises a `KorbaseError` that tells you to install `korbase[korpg]`.
 
 ## Queries
 
@@ -179,6 +194,9 @@ one = await db.fetchrow("SELECT * FROM users WHERE id = $1", 1, model=User)  # m
 - **Nested savepoints.** `tx.transaction()` can be nested as deep as you like. Each level is its own savepoint, and an error rolls back to the nearest one. If you do not catch the error, it moves up and rolls back the next level too.
 - **One connection per transaction.** `db.transaction()` takes a connection from the pool and keeps it until the block ends. Keep blocks short, and do not wait on slow things (an HTTP call, user input) inside one. If every connection is in use, the next caller waits. Size `max_size` for the transactions you expect at the same time.
 - **`model=` on raw SQL.** Columns are matched to fields by name, not by position. Extra columns are ignored. A required field with no matching column raises `KorbaseError`. A TypedDict model gives dicts. Alias columns in the SQL (`SELECT full_name AS name`) when the names differ.
+- **korpg pool options.** `max_size` sets the pool size (default 10, the same as asyncpg's) and must be a positive integer, or `connect` raises `KorbaseError`. `min_size` is accepted and ignored, because korpg opens connections when they are needed. Any other keyword argument goes to korpg's `create_pool`: see the [korpg documentation](https://3d3n-pyc.github.io/korpg/) for them. `db.close()` waits up to 10 seconds for connections still in use, then closes them, as with asyncpg.
+- **korpg errors.** korpg errors become the same korbase errors as asyncpg's, by the SQLSTATE code the server sends. `23505` is `UniqueViolation`, `23503` is `ForeignKeyViolation`, `23502` is `NotNullViolation`, `23514` is `CheckViolation`, and any other `23xxx` is `IntegrityError`. `55P03` (lock not available, from `nowait=True`) and `40P01` (deadlock) are `DatabaseBusy`. A `08xxx` code, a lost or refused connection, a failed login, a protocol error and a timeout are `ConnectionFailed`. Anything else from the server is `DatabaseError`. As with asyncpg, the message is the server's main message only. The detail line can hold row values, so it stays on `__cause__`. See [Errors](errors.md).
+- **Same tests on both drivers.** CI runs the whole test suite twice, once per driver. To run it on korpg yourself, set `KORBASE_TEST_BACKEND=korpg`. The tests then rewrite `KORBASE_TEST_DSN` to `postgresql+korpg://` and add `sslmode=disable`, because the test server has no TLS.
 - **`validate=True` costs time.** Each row goes through `msgspec.convert`, and a wrong type raises `msgspec.ValidationError`. The same check applies to raw rows with `model=`. It needs msgspec installed. Keep the default when the database already guarantees the types, and measure before you turn it on for hot queries.
 - **Tests.** The tests run against a real Postgres. Start one with `bash tests/pg/start.sh`, which prints the export line for `KORBASE_TEST_DSN`. The tests for this page are in `tests/test_db.py`.
 

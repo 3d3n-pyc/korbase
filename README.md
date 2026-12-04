@@ -1,8 +1,8 @@
 # korbase
 
 An async ORM for Postgres and SQLite, built the Korvex way. It is pure Python.
-Models are msgspec Structs, dataclasses or TypedDicts. The driver is
-asyncpg. It has SQL migrations, written for you and applied after review.
+Models are msgspec Structs, dataclasses or TypedDicts. The Postgres driver is
+asyncpg or korpg. It has SQL migrations, written for you and applied after review.
 
 Alpha: the API may change before 1.0. Python 3.10 and later.
 
@@ -12,7 +12,8 @@ Alpha: the API may change before 1.0. Python 3.10 and later.
 pip install --pre "korbase[asyncpg]"
 ```
 
-SQLite needs no extra. Documentation: https://3d3n-pyc.github.io/korbase/
+To use the korpg driver instead, install `korbase[korpg]` and start the DSN with
+`postgresql+korpg://`. SQLite needs no extra. Documentation: https://3d3n-pyc.github.io/korbase/
 
 ## Example
 
@@ -80,9 +81,8 @@ Working today: models, queries, transactions, relations loaded with
 `.load()`, the Korvex integration (`pip install --pre "korbase[korvex]"`) and
 SQL migrations with `python -m korbase.migrate`. SQLite works through the
 standard library, with a `sqlite:///app.db` DSN: see [`docs/sqlite.md`](docs/sqlite.md).
-
-Not yet: the korpg driver (its extra is empty). `.load()` raises `KorbaseError` on tables with a composite
-primary key.
+Postgres works through asyncpg, or through korpg with a `postgresql+korpg://` DSN:
+see [`docs/transactions.md`](docs/transactions.md#choose-a-postgres-driver).
 
 ## Tests
 

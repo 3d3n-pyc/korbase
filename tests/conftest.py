@@ -8,17 +8,32 @@ from pathlib import Path
 import pytest
 
 
-@pytest.fixture
-def dsn() -> str:
-    """Return the Postgres DSN for database tests.
+def _pg_dsn(asyncpg_only: bool = False) -> str:
+    """Return KORBASE_TEST_DSN, rewritten for korpg when KORBASE_TEST_BACKEND=korpg.
 
-    Set KORBASE_TEST_DSN (see tests/pg/start.sh). When it is unset the
-    calling test is skipped, so the suite still runs without a database.
+    The test server has no TLS, so the korpg DSN gets sslmode=disable.
+    With `asyncpg_only` the DSN is returned unchanged.
     """
     value = os.environ.get("KORBASE_TEST_DSN")
     if not value:
         pytest.skip("KORBASE_TEST_DSN is not set; run tests/pg/start.sh")
+    if not asyncpg_only and os.environ.get("KORBASE_TEST_BACKEND") == "korpg":
+        value = value.replace("postgresql://", "postgresql+korpg://", 1)
+        if "sslmode" not in value:
+            value += ("&" if "?" in value else "?") + "sslmode=disable"
     return value
+
+
+@pytest.fixture
+def dsn(request: pytest.FixtureRequest) -> str:
+    """Return the Postgres DSN for database tests.
+
+    Set KORBASE_TEST_DSN (see tests/pg/start.sh). When it is unset the
+    calling test is skipped, so the suite still runs without a database.
+    Tests in a module that drives asyncpg directly always get the plain DSN.
+    """
+    source = Path(str(request.module.__file__)).read_text()
+    return _pg_dsn("asyncpg" in source or "AsyncpgBackend" in source)
 
 
 @pytest.fixture(params=["sqlite", "pg"], ids=["sqlite", "pg"])
@@ -29,7 +44,4 @@ def backend_dsn(request: pytest.FixtureRequest, tmp_path: Path) -> str:
     """
     if request.param == "sqlite":
         return f"sqlite:///{tmp_path / 'test.db'}"
-    value = os.environ.get("KORBASE_TEST_DSN")
-    if not value:
-        pytest.skip("KORBASE_TEST_DSN is not set; run tests/pg/start.sh")
-    return value
+    return _pg_dsn()
