@@ -492,6 +492,14 @@ def check_query(query: Any, ctx: ParamCollector) -> None:
             raise KorbaseError(f"column {col.ref}.{col.name} is from a table that is not in the query")
 
 
+def check_dml(query: Any, ctx: ParamCollector) -> None:
+    """Raise `KorbaseError` if the filter of an update or delete uses another table."""
+    ctx.visible = frozenset((query._meta.name,))
+    for col in () if query._where is None else _refs(query._where):
+        if col.ref not in ctx.visible:
+            raise KorbaseError(f"column {col.ref}.{col.name} is from a table that is not in the query")
+
+
 def _finish(query: Any, sql: str, ctx: ParamCollector, middle: Any = None) -> str:
     """Add WHERE, the `middle` clauses, ORDER BY, LIMIT and OFFSET to `sql`."""
     sql += _where(query, ctx)
@@ -724,7 +732,7 @@ class Update(_Filtered[M]):
             raise KorbaseError("update needs .set(...)")
         if self._where is None and not self._all:
             raise KorbaseError("update without where; call .all_rows() to confirm")
-        ctx.visible = frozenset((self._meta.name,))
+        check_dml(self, ctx)
         sets = ", ".join(f"{quote_ident(k)} = {_set_sql(v, ctx)}" for k, v in self._set.items())
         return f"UPDATE {self._table()} SET {sets}" + _where(self, ctx) + self._tail()
 
@@ -796,7 +804,7 @@ class Delete(_Filtered[M]):
         """Return the `DELETE` statement."""
         if self._where is None and not self._all:
             raise KorbaseError("delete without where; call .all_rows() to confirm")
-        ctx.visible = frozenset((self._meta.name,))
+        check_dml(self, ctx)
         return f"DELETE FROM {self._table()}" + _where(self, ctx) + self._tail()
 
 

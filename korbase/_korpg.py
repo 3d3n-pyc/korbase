@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from types import CoroutineType
 from typing import Any, ParamSpec, TypeVar
@@ -140,15 +140,29 @@ class KorpgConn:
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
-        """Open a transaction, or a savepoint when one is already open."""
+        """Open a transaction, or a savepoint when one is already open.
+
+        Only korpg's own errors are translated; the body's exceptions pass through.
+        """
+        tx = self._conn.transaction()
+        await _tx_step(tx.__aenter__)
         try:
-            async with self._conn.transaction():
-                yield
-        except Exception as exc:
-            err = _translate(exc)
-            if err is None:
-                raise
-            raise err from exc
+            yield
+        except BaseException as body:
+            await _tx_step(tx.__aexit__, type(body), body, body.__traceback__)
+            raise
+        await _tx_step(tx.__aexit__, None, None, None)
+
+
+async def _tx_step(step: Callable[..., Awaitable[Any]], *args: Any) -> None:
+    """Run one korpg transaction command; its errors become Korbase errors."""
+    try:
+        await step(*args)
+    except Exception as exc:
+        err = _translate(exc)
+        if err is None:
+            raise
+        raise err from exc
 
 
 class _KorpgPool:

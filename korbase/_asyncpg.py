@@ -214,4 +214,7 @@ class AsyncpgBackend:
         """Create an asyncpg pool; `opts` go to `asyncpg.create_pool`."""
         import asyncpg
 
+        max_size = opts.get("max_size")
+        if isinstance(max_size, int) and "min_size" not in opts:
+            opts["min_size"] = max(0, min(10, max_size))  # asyncpg's default is 10
         return _AsyncpgPool(await asyncpg.create_pool(dsn, **opts))  # type: ignore[return-value]

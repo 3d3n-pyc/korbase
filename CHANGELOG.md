@@ -22,6 +22,8 @@
 
 ### Fixed
 
+- `update().where()` and `delete().where()` raise `KorbaseError` for a column of a table that is not the one changed, as `select()` does. Before, the database rejected the query. Subqueries can still use their own tables.
+- `Database.connect(dsn, max_size=1)` (or any `max_size` below 10) works on asyncpg. Before, it raised a raw `ValueError` because asyncpg's `min_size` defaults to 10.
 - On SQLite, a query cancelled inside a transaction (by a timeout, for example) now rolls back the whole transaction. Later statements and the commit raise `DatabaseError("the transaction was rolled back after a cancelled query")`. Before, the rollback left the block running, and its later writes went through outside any transaction.
 - On SQLite, a cancelled `Database.close()` re-raises the cancellation, and two concurrent `close()` calls both wait for the database to be closed. A connection whose setup fails is closed. Using a closed `Database` raises `DatabaseError`.
 - A `Database` belongs to the event loop that opened it (see `docs/sqlite.md`).
