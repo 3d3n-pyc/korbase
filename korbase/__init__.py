@@ -14,6 +14,7 @@ from __future__ import annotations
 from importlib.metadata import version
 
 from korbase._backend import Backend
+from korbase._cte import Cte, cte, recursive
 from korbase._db import Database, Transaction
 from korbase._errors import (
     CheckViolation,
@@ -69,6 +70,9 @@ __all__ = [
     "excluded",
     "alias",
     "Aliased",
+    "Cte",
+    "recursive",
+    "cte",
     "param",
     "count",
     "exists",
