@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import inspect
 from collections.abc import Sequence
+from datetime import date, datetime
 from functools import partial
 from typing import Any, Optional
 
@@ -205,6 +206,8 @@ def _item_decoder(item: Any, column: Any, dialect: Dialect) -> Any:
     if getattr(item, "kind", None) == "avg":
         return _to_float
     if isinstance(item, Arith):
+        if item.py_type in (datetime, date):
+            return None if dialect is PG else partial(dialect.decode_value, item.py_type)
         return {int: _to_int, float: _to_float}.get(item.py_type)
     if column is None:
         return None

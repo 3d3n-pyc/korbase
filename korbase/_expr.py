@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Any, Generic, NoReturn, TypeVar, Union, get_args, get_origin, overload
 
@@ -204,19 +204,28 @@ def _condition(node: Any) -> Any:
     return node
 
 
+class WholeDays(timedelta):
+    """Marker in a param's allowed types: a `timedelta` of whole days (for a `date` column)."""
+
+
+def _column_type(column: Column[Any]) -> Any:
+    """Return the column's Python type without `Optional`, `None` when the table has no such column."""
+    for meta in column.table.columns:
+        if meta.name == column.name:
+            return _unwrap_number(meta.python_type)
+    return None
+
+
 def _numeric_type(column: Column[Any]) -> Any:
     """Return the column's Python type (int, float or Decimal); refuse any other.
 
     Returns `None` when the table has no such column. `Optional` is unwrapped.
     """
-    for meta in column.table.columns:
-        if meta.name == column.name:
-            tp = _unwrap_number(meta.python_type)
-            if tp not in _NUMBERS:
-                name = getattr(tp, "__name__", str(tp))
-                raise KorbaseError(f"column {column.name!r} is {name}, not a number: it cannot be used in arithmetic")
-            return tp
-    return None
+    tp = _column_type(column)
+    if tp is not None and tp not in _NUMBERS:
+        name = getattr(tp, "__name__", str(tp))
+        raise KorbaseError(f"column {column.name!r} is {name}, not a number: it cannot be used in arithmetic")
+    return tp
 
 
 def _scalar_number(node: Scalar[Any]) -> Any:
@@ -291,6 +300,58 @@ def _arith_sql(node: Any, ctx: ParamCollector, other: Any = None) -> str:
     return ctx.dialect.arith_operand(ctx.add(Value(node)), node)
 
 
+def _temporal_of(node: Any) -> Any:
+    """Return `datetime`, `date` or `time` when `node` is such a column or arithmetic on one, else `None`."""
+    if isinstance(node, Column):
+        tp = _column_type(node)
+    elif isinstance(node, Arith):
+        tp = node.py_type
+    else:
+        return None
+    return tp if tp in (datetime, date, time) else None
+
+
+def _check_delta(tp: Any, delta: Any) -> None:
+    """Refuse a delta that cannot shift a column of type `tp`."""
+    if not isinstance(delta, (timedelta, Param)):
+        raise KorbaseError("a date or datetime is not a number: it can only be shifted by a timedelta")
+    if tp is date and isinstance(delta, timedelta) and (delta.seconds or delta.microseconds):
+        raise KorbaseError("a date column can only be shifted by whole days")
+
+
+def _temporal_result(op: str, left: Any, right: Any) -> Any:
+    """Return the type of `left op right` where one side is a date or datetime; refuse any other use."""
+    left_tp, right_tp = _temporal_of(left), _temporal_of(right)
+    if left_tp is not None and right_tp is not None:
+        raise KorbaseError("two dates or datetimes cannot be combined: only `+ timedelta` and `- timedelta` work")
+    tp = left_tp or right_tp
+    if tp is time:
+        raise KorbaseError("a time column cannot be shifted: it would wrap around midnight")
+    if op not in ("+", "-") or (right_tp is not None and op == "-"):
+        raise KorbaseError("a date or datetime only takes `+ timedelta` and `- timedelta`")
+    _check_delta(tp, right if left_tp is not None else left)
+    return tp
+
+
+def _delta_slot(delta: Any, tp: Any, ctx: ParamCollector) -> str:
+    """Bind a delta and return its placeholder: days (date) or microseconds, `param` as given."""
+    if isinstance(delta, Param):
+        allowed = (WholeDays,) if tp is date else (timedelta,)
+        known = ctx.arith.get(delta.name)
+        ctx.arith[delta.name] = allowed if known is None else tuple(t for t in known if t in allowed)
+        return ctx.add(delta)
+    return ctx.add(Value(delta.days if tp is date else delta // timedelta(microseconds=1)))
+
+
+def _temporal_sql(node: Arith[Any], ctx: ParamCollector) -> str:
+    """Compile a date or datetime column shifted by a `timedelta`."""
+    left_is_col = _temporal_of(node.left) is not None
+    column, delta = (node.left, node.right) if left_is_col else (node.right, node.left)
+    column_sql = column.compile(ctx)
+    ph = _delta_slot(delta, node.py_type, ctx)
+    return ctx.dialect.shift_sql(column_sql, ph, node.op, node.py_type is date, not isinstance(delta, Param))
+
+
 def _forward(op: str) -> Any:
     """Build the method for `self op other`."""
 
@@ -335,6 +396,10 @@ if TYPE_CHECKING:
         def __add__(
             self: _ArithOps[int | N1], other: Decimal | _ArithOps[Decimal | N2]
         ) -> Arith[Decimal | N1 | N2]: ...
+        @overload
+        def __add__(self: _ArithOps[datetime | N1], other: timedelta | Param) -> Arith[datetime | N1]: ...
+        @overload
+        def __add__(self: _ArithOps[date | N1], other: timedelta | Param) -> Arith[date | N1]: ...
         def __add__(self, other: Any) -> Any: ...
 
         __sub__ = __mul__ = __truediv__ = __add__
@@ -347,6 +412,10 @@ if TYPE_CHECKING:
         def __radd__(self: _ArithOps[Decimal | N1], other: int | Decimal | Param) -> Arith[Decimal | N1]: ...
         @overload
         def __radd__(self: _ArithOps[int | N1], other: Decimal) -> Arith[Decimal | N1]: ...
+        @overload
+        def __radd__(self: _ArithOps[datetime | N1], other: timedelta) -> Arith[datetime | N1]: ...  # pyright: ignore[reportOverlappingOverload]
+        @overload
+        def __radd__(self: _ArithOps[date | N1], other: timedelta) -> Arith[date | N1]: ...
         def __radd__(self, other: Any) -> Any: ...
 
         __rsub__ = __rmul__ = __rtruediv__ = __radd__
@@ -558,7 +627,8 @@ class Arith(Expr, _ArithOps[T]):
 
     It can be compared, sorted with `.asc()` and `.desc()`, and combined with
     more arithmetic. `columns` lists the columns it uses and `py_type` is the
-    Python type of its result (`int`, `float` or `Decimal`), `None` if unknown.
+    Python type of its result (`int`, `float`, `Decimal`, or `datetime` or `date`
+    for a column shifted by a `timedelta`), `None` if unknown.
     """
 
     __slots__ = ("op", "left", "right", "py_type")
@@ -571,6 +641,9 @@ class Arith(Expr, _ArithOps[T]):
         self.op = op
         self.left = left
         self.right = right
+        if _temporal_of(left) is not None or _temporal_of(right) is not None:
+            self.py_type = _temporal_result(op, left, right)
+            return
         left_type, right_type = _operand_type(left), _operand_type(right)
         if isinstance(left, Param):
             left_type = right_type
@@ -591,6 +664,8 @@ class Arith(Expr, _ArithOps[T]):
 
     def compile(self, ctx: ParamCollector) -> str:
         """Return `(left op right)`, always parenthesised."""
+        if self.py_type in (datetime, date):
+            return _temporal_sql(self, ctx)
         left = _arith_sql(self.left, ctx, _operand_type(self.right))
         return f"({left} {self.op} {_arith_sql(self.right, ctx, _operand_type(self.left))})"
 

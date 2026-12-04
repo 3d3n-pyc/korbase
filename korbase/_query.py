@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Generic, Optional, TypeVar, Union, overload
@@ -25,6 +26,7 @@ from korbase._expr import (
     Scalar,
     ScalarSub,
     Value,
+    _column_type,
     _numeric_type,
     _scalar_type,
     compile_expr,
@@ -750,8 +752,12 @@ def _check_set_expr(meta: TableMeta, value: Any) -> None:
 
 def _check_arith_type(meta: TableMeta, name: str, value: Arith[Any]) -> None:
     """Refuse arithmetic whose result type is wider than column `name`."""
-    target = _numeric_type(Column(meta, name))
     got = value.py_type
+    if got in (datetime, date):
+        if _column_type(Column(meta, name)) is not got:
+            raise KorbaseError(f"column {name!r} cannot be set to a {got.__name__} expression")
+        return
+    target = _numeric_type(Column(meta, name))
     if got is None:
         raise KorbaseError(f"cannot check the type of the expression set on {name!r}: use a matching expression")
     allowed = {int: (int,), float: (int, float), Decimal: (int, Decimal)}[target]

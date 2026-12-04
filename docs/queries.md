@@ -420,8 +420,8 @@ or test the value in Python.
 
 These raise `KorbaseError`:
 
-- Arithmetic on a column that is not a number: `str`, `bool`, dates, `UUID`
-  and JSON columns.
+- Arithmetic on a column that is not a number: `str`, `bool`, `UUID` and JSON
+  columns. Dates and times take only `timedelta`, see below.
 - `%` with a float or a `Decimal`.
 - A `Decimal` column or value on SQLite. SQLite stores a `Decimal` as text and
   would compute in floating point, so the result could be off by a cent.
@@ -433,7 +433,42 @@ These raise `KorbaseError`:
 - An expression alone in `where()`. Compare it: `.where(L.qty + 1 > 3)`.
 - An expression in `group_by()`. It takes columns only.
 
-Adding or subtracting a `timedelta` on a date column is not supported yet.
+### Dates and times
+
+Add or subtract a `timedelta` on a `datetime` or `date` column. The result has
+the type of the column, and it works in `where()`, `columns()`, `order_by()`
+and `update().set()`. This example uses a `Comment` model with a `created`
+field of type `datetime`:
+
+```python
+from datetime import datetime, timedelta, timezone
+from korbase import cols, param, select, update
+
+C = cols(Comment)
+
+week_later = await db.run(select(Comment).columns(C.id, C.created + timedelta(days=7)))
+await db.run(select(Comment).where(C.created - timedelta(hours=1) > datetime.now(timezone.utc)))
+await db.run(update(Comment).set(created=C.created + param("shift")).where(id=1), shift=timedelta(minutes=5))
+```
+
+- The `timedelta` can be on the left: `timedelta(days=1) + C.created`.
+- A `date` column takes whole days only. `timedelta(hours=12)`, as a literal
+  or as the value of a `param()`, raises `KorbaseError`.
+- These raise `KorbaseError`: a time column (its value wraps at midnight),
+  `date - date` and `datetime - datetime`, `timedelta - column`, and any
+  operand that is not a `timedelta`, such as `C.created + 1`.
+- On SQLite, the shift is computed to the microsecond, in the text format
+  Korbase writes, so comparisons and `order_by()` stay correct. This depends on
+  that format. A row written by another tool in a different format, such as
+  `YYYY-MM-DD HH:MM:SS` without microseconds, gives wrong or `NULL` results.
+  Rewrite such rows in Korbase's format first.
+
+To find the rows older than 30 days, compute the bound in Python. It is the
+simplest form, and a comparison with a value can use an index on the column:
+
+```python
+await db.run(select(Comment).where(C.created < datetime.now(timezone.utc) - timedelta(days=30)))
+```
 
 ## Functions
 

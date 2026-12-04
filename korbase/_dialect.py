@@ -38,6 +38,37 @@ _SQLITE_DECIMAL_ARITH = (
 )
 
 
+_US_PER_DAY = 86_400_000_000
+_US = datetime.timedelta(microseconds=1)
+
+
+def _pg_shift(col: str, ph: str, op: str, is_date: bool, literal: bool) -> str:
+    """Return the Postgres SQL shifting `col` by `ph` (days for a literal date, else microseconds)."""
+    if is_date and literal:
+        return f"({col} {op} {ph}::int)"
+    if is_date:
+        return f"(({col} {op} {ph}::interval)::date)"
+    if literal:
+        return f"({col} {op} {ph}::bigint * interval '1 microsecond')"
+    return f"({col} {op} {ph}::interval)"
+
+
+def _sqlite_shift(col: str, ph: str, op: str, is_date: bool, literal: bool) -> str:
+    """Return the SQLite SQL shifting `col` by `ph`, in the text format korbase stores."""
+    if is_date:
+        days = ph if literal else f"{ph} / {_US_PER_DAY}"
+        return f"date({col}, printf('%+d days', {'-' if op == '-' else ''}({days})))"
+    total = (
+        f"(CAST(strftime('%s', substr({col}, 1, 19)) AS INTEGER) * 1000000"
+        f" + CAST(substr({col}, 21, 6) AS INTEGER) {op} {ph})"
+    )
+    micro = f"((({total} % 1000000) + 1000000) % 1000000)"
+    return (
+        f"(strftime('%Y-%m-%dT%H:%M:%S', ({total} - {micro}) / 1000000, 'unixepoch')"
+        f" || '.' || printf('%06d', {micro}) || substr({col}, 27))"
+    )
+
+
 def _strip_optional(tp: Any) -> Any:
     """Return `X` for `Optional[X]` / `X | None`, else `tp` unchanged."""
     if typing.get_origin(tp) in (typing.Union, types.UnionType):
@@ -89,6 +120,8 @@ def _sqlite_encode(value: Any) -> Any:
         return value.isoformat(timespec="microseconds")
     if isinstance(value, (datetime.date, datetime.time)):
         return value.isoformat()
+    if isinstance(value, datetime.timedelta):
+        return value // _US
     if isinstance(value, (dict, list, tuple)):
         return json.dumps(value, separators=(",", ":"), default=_json_default)
     return value
@@ -165,6 +198,15 @@ class Dialect:
         if kind is Decimal:
             raise KorbaseError(_SQLITE_DECIMAL_ARITH)
         raise KorbaseError(f"arithmetic needs a number, not {kind.__name__}")
+
+    def shift_sql(self, column_sql: str, ph: str, op: str, is_date: bool, literal: bool) -> str:
+        """Return the SQL for a date or datetime column plus or minus a `timedelta`.
+
+        `op` is `+` or `-`. `ph` holds the delta: whole days for a literal on a
+        date column, else microseconds. `literal` is false for a `param()`.
+        """
+        shift = _sqlite_shift if self.name == "sqlite" else _pg_shift
+        return shift(column_sql, ph, op, is_date, literal)
 
     def any_of(self, column_sql: str, ph: str) -> str:
         """Return the SQL testing that a column equals one of an array parameter.
