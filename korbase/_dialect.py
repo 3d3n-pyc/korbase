@@ -175,6 +175,12 @@ class Dialect:
             return f"{column_sql} IN (SELECT value FROM json_each({ph}))"
         return f"{column_sql} = ANY({ph})"
 
+    def lock_clause(self, mode: str) -> str:
+        """Return `FOR UPDATE` plus `mode` (`""`, `SKIP LOCKED` or `NOWAIT`); empty on SQLite."""
+        if self.name == "sqlite":
+            return ""
+        return f" FOR UPDATE {mode}" if mode else " FOR UPDATE"
+
     def like_op(self, case_insensitive: bool) -> str:
         """Return `LIKE` or `ILIKE`.
 

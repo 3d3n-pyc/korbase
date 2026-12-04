@@ -123,6 +123,39 @@ async with db.transaction() as tx:
     # User 1 is kept. User 2 was rolled back to the savepoint.
 ```
 
+## Locking rows
+
+`for_update()` locks the rows that a `select` reads. Other transactions cannot change or lock them until your transaction ends. Use it to read a row and write it back without someone else changing it in between. Call it inside `db.transaction()`:
+
+```python
+from korbase import cols, select, update
+
+async with db.transaction() as tx:
+    acc = (await tx.run(select(Account).where(id=1).for_update()))[0]
+    await tx.run(update(Account).set(balance=acc.balance - 10).where(id=1))
+```
+
+For a job queue, take the pending jobs and skip the ones another worker holds. Each worker gets rows that nobody else holds:
+
+```python
+async with db.transaction() as tx:
+    jobs = await tx.run(
+        select(Job)
+        .where(status="pending")
+        .order_by(cols(Job).id)
+        .limit(10)
+        .for_update(skip_locked=True)
+    )
+    for job in jobs:
+        await tx.run(update(Job).set(status="done").where(id=job.id))
+```
+
+- `skip_locked=True` skips the rows that another transaction holds, instead of waiting for them.
+- `nowait=True` raises `DatabaseBusy` at once when a row is held, instead of waiting. A retry of the transaction can fix that error: see [Errors](errors.md).
+- Do not combine the lock with `distinct()`, aggregates or `group_by()`. That raises `KorbaseError`.
+- Outside a transaction, the lock ends with the statement, so it protects nothing. Always use a transaction.
+- On SQLite the lock clause is left out. A korbase transaction starts with `BEGIN IMMEDIATE`, which already holds the write lock for the whole database. So `skip_locked` gives no parallelism on SQLite.
+
 ## Raw SQL
 
 Write `$1`, `$2` placeholders (on SQLite, `?` or `?1`, `?2`). Only the values are sent as arguments. The SQL text itself is not checked, so never build it from user input.
