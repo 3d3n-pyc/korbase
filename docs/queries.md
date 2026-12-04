@@ -644,6 +644,21 @@ above. It can go in `columns()`, `where()`, `order_by()`, `update().set()`
 and `delete().where()`. A `param()` inside a subquery is numbered with the
 other parameters, and you pass it to `db.run()` as usual.
 
+!!! warning "Correlated subquery on the same table: use alias()"
+    A subquery on the same table as the outer query reads every column as its
+    own. `select(Emp).where(exists(select(Emp).where(e.manager_id == e.id)))`
+    compares the inner row with itself and finds nothing, with no error. Give
+    the inner copy a name with `alias()` and use its columns:
+
+    ```text
+    boss = alias(Emp, "boss")
+    B = cols(boss)
+    select(Emp).where(exists(select(boss).where(B.id == e.manager_id)))
+    ```
+
+    A subquery that does not use a column of the outer query is fine on the
+    same table.
+
 ### Keep the newest N rows
 
 Delete every notification except the five newest:
@@ -981,6 +996,9 @@ text format Korbase writes, so comparisons and `order_by()` stay correct. This
 depends on that format. A row written by another tool in a different format,
 such as `YYYY-MM-DD HH:MM:SS` without microseconds, gives wrong or `NULL`
 results. Rewrite such rows in Korbase's format first.
+
+A shift whose result is out of range (before year 1 or after year 9999) gives
+`NULL` on SQLite, where Postgres raises an error.
 
 **Decimals.** Arithmetic on `Decimal` is refused on SQLite, and `sum()` of a
 `Decimal` column is computed in floating point there: see
