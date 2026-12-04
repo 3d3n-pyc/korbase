@@ -631,6 +631,57 @@ that can be NULL, read the warning below first.
   `max()` of an empty table. Use `coalesce()` for a default:
   `coalesce(books, 0)`.
 
+## Recursive queries (WITH RECURSIVE)
+
+A common table expression, or CTE, is a named query that the main query reads,
+written after `WITH`. A recursive CTE reads itself, which is how you walk a
+tree such as invitations: each account was invited by one other account.
+`recursive()` makes that CTE, and `cte()` makes a plain one. Both return a
+CTE that you use like an [alias](#aliases-and-self-joins): `select(tree)`,
+`cols(tree)` and `join(tree, on=...)`.
+
+```python
+from korbase import cols, cte, param, recursive, select
+
+c = cols(Invite)   # an invitation: id, inviter_id and level
+
+# The account with id param("root"), then everyone it invited, and their invitees.
+tree = recursive(
+    Invite,
+    "tree",
+    base=select(Invite).where(c.id == param("root")),
+    step=lambda t: select(Invite).join(t, on=c.inviter_id == cols(t).id).where(c.level <= param("max_level")),
+)
+
+invited = await db.run(select(tree).order_by(cols(tree).id), root=1, max_level=3)   # a list[Invite]
+```
+
+- `select(tree)` returns rows of the model, like `select(Invite)` does.
+- `join(tree, on=...)` joins the tree to another table. Each row is a tuple:
+  `select(Account).join(tree, on=cols(Account).invite_id == cols(tree).id)`
+  gives `(Account, Invite)` pairs.
+- `in_()` takes the tree as a subquery:
+  `select(Account).where(cols(Account).invite_id.in_(select(tree).columns(cols(tree).id)))`.
+- `cte(Invite, "old", select(Invite).where(c.level >= 1))` is a plain `WITH`,
+  with no recursion. Read it with `select(old)`.
+
+Put a stop condition in the step's `where()`, such as a limit on `level` as
+above. Without one, a recursive query over cyclic data never ends. The base
+and the step are joined with `UNION ALL`, so a loop of invitations keeps
+producing rows.
+
+The parts are checked when you build them. `KorbaseError` is raised for:
+
+- a `base` or `step` that is not a plain `select(Model)`. It cannot use
+  `columns()`, `order_by()`, `limit()`, `offset()`, `distinct()`, `load()` or
+  `for_update()`.
+- a `base` that joins, or that reads another CTE.
+- a `step` that does not read its own CTE. Join it or select from it.
+- a `step` that reads another CTE.
+
+A plain `cte()` query may filter with `where()`, but it cannot join or use
+`columns()`.
+
 ## Upsert
 
 An upsert inserts a row, or updates the existing one on a conflict. Like an
