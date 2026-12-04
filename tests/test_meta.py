@@ -69,7 +69,7 @@ def test_relation_many() -> None:
         comments: Annotated[list[CommentDC], Rel("post_id")] = dataclasses.field(default_factory=list)
 
     rel = table_meta(Post).relations[0]
-    assert rel.many and rel.target_model is CommentDC and rel.fk_field == "post_id"
+    assert rel.many and rel.target_model is CommentDC and rel.fk == ("post_id",)
 
 
 def test_typeddict() -> None:

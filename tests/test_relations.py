@@ -224,14 +224,6 @@ def test_unresolvable_forward_ref(backend_dsn: str) -> None:
     with_db(body, backend_dsn)
 
 
-def test_composite_pk_not_supported(backend_dsn: str) -> None:
-    async def body(db: Database, sqls: list[str]) -> None:
-        with pytest.raises(KorbaseError, match="not supported yet"):
-            await db.run(select(Pair).load(cols(Pair).kids))
-
-    with_db(body, backend_dsn)
-
-
 @table("lg_a")
 class LegacyParent(msgspec.Struct):
     id: Annotated[int, PK()]
