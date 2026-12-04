@@ -20,6 +20,10 @@ __all__ = [
     "BinOp",
     "IsNull",
     "InAny",
+    "InSub",
+    "Exists",
+    "ScalarSub",
+    "exists",
     "And",
     "Or",
     "Not",
@@ -42,8 +46,13 @@ __all__ = [
     "length",
     "now",
     "cols",
+    "alias",
+    "Aliased",
     "compile_expr",
 ]
+
+if TYPE_CHECKING:
+    from korbase._query import SelectColumns
 
 T = TypeVar("T")
 M = TypeVar("M")
@@ -93,6 +102,7 @@ class ParamCollector:
         self.items: list[Union[Param, Value]] = []
         self._named: dict[str, int] = {}
         self.arith: dict[str, tuple[type, ...]] = {}
+        self.visible: frozenset[str] = frozenset()  # table names the query being built can see
 
     def add(self, item: Union[Param, Value], eq: bool = False) -> str:
         """Register `item` and return its placeholder.
@@ -418,9 +428,15 @@ class _Comparable(Expr, Generic[T]):
         """SQL `IS NOT NULL`."""
         return IsNull(self, negate=True)
 
-    def in_(self, values: Sequence[T] | Param) -> InAny:
-        """SQL `= ANY($n)`; pass a `param(...)` or a list of values."""
-        return InAny(self, values)
+    def in_(self, values: Sequence[T] | Param | SelectColumns[tuple[T]]) -> InAny | InSub:
+        """SQL `= ANY($n)`; pass a `param(...)` or a list of values.
+
+        Pass a one-column query, such as `select(Note).columns(c.user_id)`,
+        to get `IN (SELECT ...)`. Use `~` for `NOT IN`.
+        """
+        if _is_query(values):
+            return InSub(self, values)
+        return InAny(self, values)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
 
     def asc(self) -> Order:
         """Sort ascending."""
@@ -434,20 +450,25 @@ class _Comparable(Expr, Generic[T]):
 class Column(_Comparable[T], _ArithOps[T]):
     """A column of a table, usable in comparisons."""
 
-    __slots__ = ("table", "name")
+    __slots__ = ("table", "name", "ref")
 
-    def __init__(self, table: TableMeta, name: str) -> None:
-        """Bind to `table` and the column `name`."""
+    def __init__(self, table: TableMeta, name: str, ref: str | None = None) -> None:
+        """Bind to `table` and the column `name`.
+
+        `ref` is the name the query uses for the table: the table's own name,
+        or an alias made with `alias()`.
+        """
         self.table = table
         self.name = name
+        self.ref = table.name if ref is None else ref
 
     def compile(self, ctx: ParamCollector) -> str:
         """Return `"table"."column"`."""
-        return f"{quote_ident(self.table.name)}.{quote_ident(self.name)}"
+        return f"{quote_ident(self.ref)}.{quote_ident(self.name)}"
 
     def __hash__(self) -> int:
-        """Hash by table and name, so columns work as dict keys."""
-        return hash((self.table.name, self.name))
+        """Hash by table reference and name, so columns work as dict keys."""
+        return hash((self.ref, self.name))
 
     def count(self) -> Aggregate[int]:
         """SQL `count(col)`: the number of rows where the column is not null."""
@@ -628,6 +649,21 @@ class Scalar(_Comparable[T], _ArithOps[T]):
         self.py_type = py_type
 
 
+class ScalarSub(Scalar[T]):
+    """`(SELECT ...)` used as one value; build it with `query.scalar()`."""
+
+    __slots__ = ("query",)
+
+    def __init__(self, query: Any, py_type: Any = None) -> None:
+        """Wrap a one-column query; `py_type` is the type of its column."""
+        super().__init__(py_type)
+        self.query = check_subquery(query)
+
+    def compile(self, ctx: ParamCollector) -> str:
+        """Return `(SELECT ...)`."""
+        return f"({_subquery_sql(self.query, ctx)})"
+
+
 class Func(Scalar[T]):
     """A call to a SQL function: `func("abs", col)` gives `abs("t"."col")`.
 
@@ -726,7 +762,7 @@ def _check_branch(branch: Any) -> tuple[Any, Any]:
     if not isinstance(branch, tuple) or len(branch) != 2:
         raise KorbaseError("each case() branch must be a (condition, value) tuple")
     cond = branch[0]
-    if not isinstance(cond, (BinOp, IsNull, InAny, And, Or, Not)):
+    if not isinstance(cond, (BinOp, IsNull, InAny, InSub, Exists, And, Or, Not)):
         raise KorbaseError("a case() condition must be a condition such as cols(User).age < 18")
     return branch
 
@@ -833,6 +869,74 @@ class InAny(Expr):
         return ctx.dialect.any_of(self.column.compile(ctx), ctx.add(self.values, True))
 
 
+def _is_query(value: Any) -> bool:
+    """Tell whether `value` is a query builder (imported late: `_query` imports this module)."""
+    from korbase._query import _Query
+
+    return isinstance(value, _Query)
+
+
+def check_subquery(query: Any, one_column: bool = True) -> Any:
+    """Return `query` if it can be used inside an expression, else raise `KorbaseError`.
+
+    With `one_column`, it must be a `columns(...)` query of exactly one item.
+    """
+    from korbase._query import SelectColumns, _Ordered
+
+    if one_column and not (isinstance(query, SelectColumns) and len(query._columns) == 1):
+        raise KorbaseError("a subquery here must select exactly one column: use .columns(one_column)")
+    if not isinstance(query, _Ordered):
+        raise KorbaseError("a subquery must be a select(...) query")
+    return query
+
+
+def _subquery_sql(query: Any, ctx: ParamCollector) -> str:
+    """Compile `query` into the outer `ctx`, so placeholders keep counting and outer tables stay visible."""
+    outer = ctx.visible
+    try:
+        return query._build(ctx)
+    finally:
+        ctx.visible = outer
+
+
+class InSub(Expr):
+    """`col IN (SELECT ...)`."""
+
+    __slots__ = ("column", "query")
+
+    def __init__(self, column: Expr, query: Any) -> None:
+        """Match `column` against the rows of a one-column query."""
+        self.column = column
+        self.query = check_subquery(query)
+
+    def compile(self, ctx: ParamCollector) -> str:
+        """Return `col IN (SELECT ...)`."""
+        return f"{self.column.compile(ctx)} IN ({_subquery_sql(self.query, ctx)})"
+
+
+class Exists(Expr):
+    """`EXISTS (SELECT ...)`; build it with `exists()`."""
+
+    __slots__ = ("query",)
+
+    def __init__(self, query: Any) -> None:
+        """Test whether `query` gives at least one row."""
+        self.query = check_subquery(query, one_column=False)
+
+    def compile(self, ctx: ParamCollector) -> str:
+        """Return `EXISTS (SELECT ...)`."""
+        return f"EXISTS ({_subquery_sql(self.query, ctx)})"
+
+
+def exists(query: Any) -> Exists:
+    """SQL `EXISTS (SELECT ...)`: true when `query` gives at least one row.
+
+    Columns of the enclosing query may be used inside `query` (a correlated
+    subquery). Combine it with `~`, `&` and `|`, and use it in `where()`.
+    """
+    return Exists(query)
+
+
 class And(Expr):
     """Both sides must hold."""
 
@@ -891,12 +995,12 @@ class RelRef(Generic[M]):
 class Cols(Generic[T]):
     """Attribute access to a model's columns: `cols(User).name`."""
 
-    def __init__(self, meta: TableMeta) -> None:
-        """Index the columns and relations of `meta`."""
+    def __init__(self, meta: TableMeta, ref: str | None = None) -> None:
+        """Index the columns and relations of `meta`, bound to the reference `ref`."""
         self._meta = meta
         self._items: dict[str, Union[Column[Any], RelRef[Any]]] = {}
         for c in meta.columns:
-            self._items[c.name] = Column(meta, c.name)
+            self._items[c.name] = Column(meta, c.name, ref)
         for r in meta.relations:
             self._items[r.name] = RelRef(meta, r)
 
@@ -911,10 +1015,40 @@ class Cols(Generic[T]):
 
 
 _COLS: dict[type, Cols[Any]] = {}
+_ALIAS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def cols(model: type) -> Cols[Any]:
-    """Return the `Cols` of a `@table` model (cached per model)."""
+class Aliased(Generic[T]):
+    """A model under another name in a query, made by `alias(Model, "f2")`.
+
+    `cols(alias)` gives the model's columns written as `"f2"."col"`.
+    """
+
+    __slots__ = ("model", "name", "meta", "_cols")
+
+    def __init__(self, model: type[T], name: str) -> None:
+        """Alias the `@table` model `model` as `name`."""
+        self.model = model
+        self.name = name
+        self.meta = table_meta(model)
+        self._cols: Cols[Any] = Cols(self.meta, name)
+
+
+def alias(model: type[T], name: str) -> Aliased[T]:
+    """Return `model` under the table alias `name`, for self-joins and subqueries.
+
+    `name` may hold only letters, digits and underscores and must not start
+    with a digit, otherwise `KorbaseError` is raised.
+    """
+    if not isinstance(name, str) or _ALIAS.fullmatch(name) is None:
+        raise KorbaseError(f"invalid table alias: {name!r}")
+    return Aliased(model, name)
+
+
+def cols(model: Any) -> Cols[Any]:
+    """Return the `Cols` of a `@table` model (cached) or of an `alias()` of one."""
+    if isinstance(model, Aliased):
+        return model._cols
     found = _COLS.get(model)
     if found is None:
         found = _COLS[model] = Cols(table_meta(model))

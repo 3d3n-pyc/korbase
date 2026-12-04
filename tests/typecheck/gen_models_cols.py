@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any, overload
 
-from korbase import Column, RelRef
+from korbase import Aliased, Column, RelRef
 from korbase import cols as _cols
 from gen_models import Author, Post
 
@@ -32,7 +32,15 @@ def cols(model: type[Author]) -> AuthorColumns: ...
 
 
 @overload
+def cols(model: Aliased[Author]) -> AuthorColumns: ...
+
+
+@overload
 def cols(model: type[Post]) -> PostColumns: ...
+
+
+@overload
+def cols(model: Aliased[Post]) -> PostColumns: ...
 
 
 def cols(model: Any) -> Any:

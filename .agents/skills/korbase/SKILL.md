@@ -100,6 +100,19 @@ U = cols(User)
 await db.run(select(User).columns(U.name, case((U.age < 18, "minor"), else_="adult")))
 ```
 
+Self-joins: `alias(Model, "name")` gives a second copy of a model, `cols(alias)`
+its columns, and `join(alias, on=...)` joins it (`on=` is required). Subqueries:
+`col.in_(query)`, `exists(query)`, `~exists(query)` and `query.scalar()`; `in_` and
+`scalar()` need a query of one column. Prefer `~exists` to `~col.in_`: NOT IN
+returns no row when the subquery gives a NULL.
+
+```python
+from korbase import cols, exists, select
+
+a, b = cols(Author), cols(Book)
+with_books = select(Author).where(exists(select(Book).where(b.author_id == a.id)))
+```
+
 Counts, sums and groups: `select(M).columns(...)` returns tuples, and
 `db.value(q)` returns one value (or `None`). Aggregates are `count()` and
 `col.count()`, `.sum()`, `.avg()` (always a float), `.min()`, `.max()`.

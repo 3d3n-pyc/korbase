@@ -5,9 +5,11 @@
 ### Added
 
 - SQL functions and CASE: `lower()`, `upper()`, `length()`, `coalesce()`, `now()`, `func("name", *args, type=...)` for any other function, and `case((cond, value), ..., else_=...)`, usable in `columns()`, `where()`, `order_by()` and `update().set()`. `.distinct()` gives `SELECT DISTINCT`, and `like()` and `ilike()` take `escape=`. `KorbaseError` for a function alone in `where()`, an expression in insert or upsert values, and a function in `group_by()`. No upgrade needed. See `docs/queries.md`.
+- Aliases and self-joins: `alias(Model, "name")`, `cols(alias)` and `join(alias, on=...)`. A self-join without an alias raises `KorbaseError`. Subqueries: `col.in_(query)`, `exists(query)`, `~exists(query)` and `query.scalar()`, correlated with the outer query, usable in `columns()`, `where()`, `order_by()`, `update().set()` and `delete().where()`. Parameters inside a subquery are numbered with the others. No upgrade needed. See `docs/queries.md`.
 
 ### Changed
 
+- `select().where()` raises `KorbaseError` for a condition that uses a column of a table that is not in the query, such as `cols(Account).id` in `select(Follow)`. Before, it built invalid SQL. To update: add the table with `join()` (with `on=`), or move the condition into `exists()` or `in_()`.
 - Faster SQLite queries. Each connection now has its own worker thread, and a query no longer goes through a thread pool. Row builders are cached per query, and parameters are encoded in one pass. korbase's time over raw `sqlite3` drops by about half for a primary-key lookup, about a quarter for a single insert or a 100-row select, about 15% for an aggregate and about 10% for a 1000-row bulk insert (median of 3 runs, Python 3.14; 3.14t is similar). Postgres is unchanged or slightly faster. No upgrade needed.
 
 ### Fixed
