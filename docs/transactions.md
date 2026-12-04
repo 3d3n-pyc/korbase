@@ -2,13 +2,7 @@
 
 **Use this when** you need to open a database, run queries, and make several writes succeed or fail together.
 
-## The idea
-
-A [transaction](glossary.md#transaction) groups several statements into one unit: all of them happen, or none do. Take a bank transfer. You take 10 from account A, then add 10 to account B. If the program crashes between the two steps, the money is gone. Put both steps in one transaction and a crash undoes the first step. This undo is called a [rollback](glossary.md#rollback). If no error occurs, the transaction commits and both changes become permanent.
-
-A [savepoint](glossary.md#savepoint) is a bookmark inside a transaction. If a step fails, you go back to the bookmark and keep everything done before it. In korbase, a transaction opened inside a transaction is a savepoint.
-
-Most of the time you build queries with `select`, `insert`, `update`, `delete` and `upsert`. Arithmetic such as `balance = balance - 10` works in the builders too: see [Arithmetic](queries.md#arithmetic). Use raw SQL when the query is something they cannot say, such as a `CASE` expression. You lose the checks, but you can run any SQL.
+A [transaction](glossary.md#transaction) groups several statements into one unit: all of them happen, or none do. Most of the time you build queries with `select`, `insert`, `update`, `delete` and `upsert`, and use raw SQL only for what they cannot say.
 
 ## A first run
 
@@ -49,6 +43,8 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+This creates a table, then inserts a user and renames it inside one transaction. It prints `1`, then the renamed user, then drops the table.
+
 ## Connect and close
 
 - `Database.connect(dsn)` opens the pool. A `postgresql://` DSN uses asyncpg, installed with `pip install --pre "korbase[asyncpg]"`. A `sqlite:` DSN uses the standard library `sqlite3` module and needs nothing more (see [SQLite](sqlite.md)). Pass `backend=` to use another [backend](glossary.md#backend).
@@ -58,7 +54,7 @@ asyncio.run(main())
 
 ## Queries
 
-Build a query, then run it with one of these methods:
+Arithmetic such as `balance = balance - 10` works in the builders too: see [Arithmetic](queries.md#arithmetic). Build a query, then run it with one of these methods:
 
 - `db.run(query, **params)` returns a list of models for a select, an insert and an upsert, which always return the rows they wrote. An update or a delete returns the number of rows it changed, as an `int`. Add `.returning()` to an update or a delete to get the rows instead.
 - `db.first(query, **params)` returns the first model, or `None`. It works on any query that returns rows. An update or a delete without `.returning()` raises `KorbaseError`.
@@ -86,7 +82,9 @@ A `param` compared with `==`, `!=` or `in_()` cannot be given `None`: such a com
 
 ## Transactions
 
-`db.transaction()` opens a transaction on one connection. The block commits when it ends without an error. It rolls back when an exception leaves it, and the exception is raised again. Here is the transfer from above:
+Take a bank transfer. You take 10 from account A, then add 10 to account B. If the program crashes between the two steps, the money is gone. Put both steps in one transaction and a crash undoes the first step. This undo is called a [rollback](glossary.md#rollback). If no error occurs, the transaction commits and both changes become permanent.
+
+`db.transaction()` opens a transaction on one connection. The block commits when it ends without an error. It rolls back when an exception leaves it, and the exception is raised again. Here is the transfer:
 
 ```python
 from korbase import PK, cols, table, update
@@ -108,6 +106,8 @@ async with db.transaction() as tx:
 If the second statement fails, the first is undone. A failure from the database is a korbase exception, such as `UniqueViolation` or `DatabaseBusy`: see [Errors](errors.md).
 
 Use `tx`, not `db`, for the queries inside the block. A call on `db` borrows another connection, so it runs outside the transaction.
+
+A [savepoint](glossary.md#savepoint) is a bookmark inside a transaction. If a step fails, you go back to the bookmark and keep everything done before it. In korbase, a transaction opened inside a transaction is a savepoint.
 
 `Transaction` has the same query methods as `Database`: `run`, `first`, `fetch`, `fetchrow` and `execute`. It also has `transaction()`, which opens a savepoint. A failure inside it rolls back only that part. The outer block carries on:
 
@@ -158,6 +158,8 @@ async with db.transaction() as tx:
 
 ## Raw SQL
 
+Use raw SQL when the query is something the builders cannot say, such as a `CASE` expression. You lose the checks, but you can run any SQL.
+
 Write `$1`, `$2` placeholders (on SQLite, `?` or `?1`, `?2`). Only the values are sent as arguments. The SQL text itself is not checked, so never build it from user input.
 
 ```python
@@ -172,7 +174,7 @@ one = await db.fetchrow("SELECT * FROM users WHERE id = $1", 1, model=User)  # m
 
 `fetch` with no rows returns `[]`, and `fetchrow` returns `None`. `execute` returns the command tag. With `model=User` the result is typed as `list[User]` or `User | None`. The same methods exist on `Transaction`.
 
-## Going further
+## In depth
 
 - **Nested savepoints.** `tx.transaction()` can be nested as deep as you like. Each level is its own savepoint, and an error rolls back to the nearest one. If you do not catch the error, it moves up and rolls back the next level too.
 - **One connection per transaction.** `db.transaction()` takes a connection from the pool and keeps it until the block ends. Keep blocks short, and do not wait on slow things (an HTTP call, user input) inside one. If every connection is in use, the next caller waits. Size `max_size` for the transactions you expect at the same time.

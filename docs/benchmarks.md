@@ -1,7 +1,18 @@
 # Benchmarks
 
-korbase sits between your code and the database driver, so it adds some
-time to each query. `benches/perf_check.py` measures how much.
+korbase sits between your code and the database driver (the library that talks to the database, such as `sqlite3` or `asyncpg`), so it adds some time to each query. `benches/perf_check.py` measures how much. Run it on your machine, or read the results below.
+
+## Run it yourself
+
+Start Postgres (skip it to measure SQLite only), then run the script:
+
+```sh
+bash tests/pg/start.sh                 # prints the export line to run
+export KORBASE_TEST_DSN=postgresql://korbase:korbase@localhost:55433/korbase_bench
+uv run python benches/perf_check.py measure
+```
+
+The script prints a Markdown table like the one under [Results](#results), in microseconds per operation. The Postgres cases run when `KORBASE_TEST_DSN` is set.
 
 ## What is measured
 
@@ -17,18 +28,6 @@ once with the raw driver (`sqlite3`, `asyncpg`) and once through korbase.
 Each case warms up first, then runs 15 rounds that alternate between the
 raw driver and korbase, so both see the same machine. The result is the
 median of the rounds, in microseconds per operation.
-
-## Run it yourself
-
-Start Postgres (skip it to measure SQLite only), then run the script:
-
-```sh
-bash tests/pg/start.sh                 # prints the export line to run
-export KORBASE_TEST_DSN=postgresql://korbase:korbase@localhost:55433/korbase_bench
-uv run python benches/perf_check.py measure
-```
-
-The Postgres cases run when `KORBASE_TEST_DSN` is set.
 
 ## Results
 
@@ -49,9 +48,15 @@ Python 3.14, Postgres 18 in Docker on the same machine, SQLite in a file:
 
 Numbers vary by machine. Read them as an order of magnitude, not a promise.
 
+The `ratio` column is the korbase time divided by the raw time. On Postgres it stays between 1.01 and 1.70. SQLite shows larger ratios on small queries; see [In depth](#in-depth) for why.
+
+## In depth
+
+### Why the SQLite ratios are large
+
 The SQLite ratios look large, and they should be read with their cause in
 mind. The raw `sqlite3` module is called synchronously: a point read takes
-under 3 µs, but it blocks the event loop while it runs. korbase runs
+under 3 µs, but it blocks the event loop (the part of your app that serves other requests) while it runs. korbase runs
 SQLite on a worker thread per connection, so the loop never blocks. Most of
 the overhead is the hop to that thread and back, a cost of roughly 50 µs
 that dominates tiny queries such as `select_pk`. On larger queries it
@@ -60,7 +65,7 @@ is a small part of the total.
 On Postgres, the network round trip already costs more than the work korbase
 adds, so the overhead is small: from none to about 1.7 times the raw driver.
 
-## In CI
+### In CI
 
 Each pull request is measured against its base branch by the `Performance`
 workflow. It builds two virtual environments, one with the base korbase and
