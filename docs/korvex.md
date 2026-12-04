@@ -1,12 +1,6 @@
 # Korvex
 
-**Use this when** you build a web app with Korvex and want a database in your handlers, with one transaction per request. Install it with `pip install --pre "korbase[korvex]"`.
-
-## The idea
-
-A web app answers many requests at once. Opening a new database connection for each one is slow, so the app opens a few connections when it starts and shares them. This is a [connection pool](glossary.md#connection-pool). A handler borrows a connection, uses it, and gives it back.
-
-A per-request [transaction](glossary.md#transaction) goes one step further. The app borrows a connection when the request starts and opens a transaction on it. If the handler finishes, the transaction commits. If the handler fails, it [rolls back](glossary.md#rollback), so a half-done request leaves nothing behind. That is the all-or-nothing rule, applied to one HTTP request.
+**Use this when** you build a web app with Korvex and want a database in your handlers, with one transaction per request. korbase opens a shared set of connections (a [connection pool](glossary.md#connection-pool)) when the app starts. Each request can then borrow one and run in a [transaction](glossary.md#transaction). Install it with `pip install --pre "korbase[korvex]"`.
 
 ## Setup
 
@@ -51,9 +45,17 @@ async def bad(tx: Annotated[Transaction, Depends(kdb.transaction)]) -> None:
     raise HTTPException(400)  # the insert is rolled back
 ```
 
+This app lists users, adds one in a transaction, and rolls the insert back when the handler fails (`/bad`).
+
 - `install(app, dsn, **db_opts)` registers the startup and shutdown hooks and returns the object we call `kdb` here.
 - `db_opts` go to the driver. With the default asyncpg [backend](glossary.md#backend) they go to `asyncpg.create_pool`, for example `min_size=1, max_size=10`.
-- Assign `kdb` at module level, as above. See [Going further](#going-further) for why.
+- Assign `kdb` at module level, as above. See [In depth](#in-depth) for why.
+
+## The idea
+
+A web app answers many requests at once. Opening a new database connection for each one is slow, so the app opens a few connections when it starts and shares them. This is a [connection pool](glossary.md#connection-pool). A handler borrows a connection, uses it, and gives it back.
+
+A per-request [transaction](glossary.md#transaction) goes one step further. The app borrows a connection when the request starts and opens a transaction on it. If the handler finishes, the transaction commits. If the handler fails, it [rolls back](glossary.md#rollback), so a half-done request leaves nothing behind. That is the all-or-nothing rule, applied to one HTTP request.
 
 ## The two dependencies
 
@@ -70,7 +72,7 @@ Each request that uses `kdb.transaction` holds a connection until it ends. If `m
 
 `tests/test_korvex.py` runs an app with `korvex.testing.TestClient`. It checks the commit, the rollback, and that the pool closes when the app stops. The test is skipped when Korvex is not installed.
 
-## Going further
+## In depth
 
 - **Pool lifecycle.** `install` adds an `on_startup` hook that calls `Database.connect(dsn, **db_opts)`, and an `on_shutdown` hook that closes the pool. The pool is kept on `app.local.korbase_db`. `app.local` belongs to the running event loop, so read it only inside handlers and hooks, not at import time.
 - **Rollback on any error.** `kdb.transaction` is a generator dependency that wraps `db.transaction()`. Korvex throws the handler's exception into it, so the block rolls back and the error goes on as usual. This is not limited to `HTTPException`: the tests cover that case, and a handler that raises `RuntimeError` also had its insert rolled back when we tried it.

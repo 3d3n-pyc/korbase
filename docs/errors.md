@@ -1,8 +1,8 @@
 # Errors
 
-**Use this when** a query can fail and you want to react: a duplicate email, a missing parent row, a locked database.
+A database can refuse a query: a repeated email, a missing parent row, a locked file. korbase turns each refusal into its own exception, the same on Postgres and SQLite, so you do not catch `asyncpg` or `sqlite3` errors. **Use this when** a query can fail and you want to react to it.
 
-korbase raises its own exceptions, the same ones on Postgres and SQLite. You do not catch `asyncpg` or `sqlite3` errors.
+A refusal often comes from a constraint: a rule the database enforces, such as "this column is unique" (see [Unique constraint](glossary.md#unique-constraint) and [Foreign key](glossary.md#foreign-key)).
 
 ## Catch a duplicate
 
@@ -35,38 +35,6 @@ KorbaseError                 every error korbase raises
 
 Catch a leaf to handle one case, or a parent to handle all of them: `except IntegrityError` catches the four violations. `KorbaseError` is also raised for mistakes in your own code, such as a missing `param`, so it is wider than `DatabaseError`.
 
-## What the database did, what korbase raises
-
-On Postgres, the class comes from the SQLSTATE code of the error.
-
-| The database did | korbase raises |
-| --- | --- |
-| Unique or primary key repeated (`23505`) | `UniqueViolation` |
-| Foreign key without a parent row (`23503`) | `ForeignKeyViolation` |
-| NULL in a `NOT NULL` column (`23502`) | `NotNullViolation` |
-| `CHECK` failed (`23514`) | `CheckViolation` |
-| Another integrity error, such as an exclusion constraint (`23xxx`) | `IntegrityError` |
-| Lock not available (`55P03`) or deadlock (`40P01`) | `DatabaseBusy` |
-| Connection error (`08xxx`), closed connection, network error or timeout | `ConnectionFailed` |
-| Any other error from the server | `DatabaseError` |
-
-On SQLite, the class comes from the message of the error.
-
-| The database did | korbase raises |
-| --- | --- |
-| `UNIQUE constraint failed` | `UniqueViolation` |
-| `FOREIGN KEY constraint failed` | `ForeignKeyViolation` |
-| `NOT NULL constraint failed` | `NotNullViolation` |
-| `CHECK constraint failed` | `CheckViolation` |
-| Another integrity error | `IntegrityError` |
-| `database is locked`, or `database table is locked` | `DatabaseBusy` |
-| `unable to open database file` | `ConnectionFailed` |
-| Any other error | `DatabaseError` |
-
-Errors that are not from the database, such as `msgspec.ValidationError` from `validate=True`, or an exception of your own inside a transaction block, are not changed.
-
-A constraint that is checked late (a deferred foreign key) fails when the transaction commits, so the error comes from the end of the `async with` block, not from the statement.
-
 ## The constraint
 
 `error.constraint` says which constraint was broken, when the database tells it. It is `None` otherwise.
@@ -85,19 +53,6 @@ except UniqueViolation as err:
 ```
 
 The two spellings differ because the databases differ. If your code runs on one database, test for one.
-
-## The original error
-
-The error from the driver is kept on `__cause__`, so nothing is lost:
-
-```python
-try:
-    await db.run(insert(User).values(id=1, name="Ann", email="ann@example.com"))
-except UniqueViolation as err:
-    print(type(err.__cause__))  # asyncpg.exceptions.UniqueViolationError, or sqlite3.IntegrityError
-```
-
-The message of a korbase error holds no row values. Postgres puts them in a separate `detail` line (`Key (email)=(ann@example.com) already exists`), and korbase leaves that line on `__cause__`. Use it in your logs if you need it. Do not show it to end users: it can contain other people's data. Show your own text, like "That email is already taken."
 
 ## Retry when the database is busy
 
@@ -130,7 +85,56 @@ async def transfer(db, amount: int) -> None:
 
 Only retry code that is safe to run twice. Here the first try was rolled back, so nothing was applied. Do not retry work with effects outside the database, such as sending an email, inside the same block.
 
-## Going further
+## In depth
+
+This part is for exact mappings, edge cases and internals. You do not need it to catch errors.
+
+### What the database did, what korbase raises
+
+On Postgres, the class comes from the SQLSTATE code of the error.
+
+| The database did | korbase raises |
+| --- | --- |
+| Unique or primary key repeated (`23505`) | `UniqueViolation` |
+| Foreign key without a parent row (`23503`) | `ForeignKeyViolation` |
+| NULL in a `NOT NULL` column (`23502`) | `NotNullViolation` |
+| `CHECK` failed (`23514`) | `CheckViolation` |
+| Another integrity error, such as an exclusion constraint (`23xxx`) | `IntegrityError` |
+| Lock not available (`55P03`) or deadlock (`40P01`) | `DatabaseBusy` |
+| Connection error (`08xxx`), closed connection, network error or timeout | `ConnectionFailed` |
+| Any other error from the server | `DatabaseError` |
+
+On SQLite, the class comes from the message of the error.
+
+| The database did | korbase raises |
+| --- | --- |
+| `UNIQUE constraint failed` | `UniqueViolation` |
+| `FOREIGN KEY constraint failed` | `ForeignKeyViolation` |
+| `NOT NULL constraint failed` | `NotNullViolation` |
+| `CHECK constraint failed` | `CheckViolation` |
+| Another integrity error | `IntegrityError` |
+| `database is locked`, or `database table is locked` | `DatabaseBusy` |
+| `unable to open database file` | `ConnectionFailed` |
+| Any other error | `DatabaseError` |
+
+Errors that are not from the database, such as `msgspec.ValidationError` from `validate=True`, or an exception of your own inside a transaction block, are not changed.
+
+A constraint that is checked late (a deferred foreign key) fails when the transaction commits, so the error comes from the end of the `async with` block, not from the statement.
+
+### The original error
+
+The error from the driver is kept on `__cause__`, so nothing is lost:
+
+```python
+try:
+    await db.run(insert(User).values(id=1, name="Ann", email="ann@example.com"))
+except UniqueViolation as err:
+    print(type(err.__cause__))  # asyncpg.exceptions.UniqueViolationError, or sqlite3.IntegrityError
+```
+
+The message of a korbase error holds no row values. Postgres puts them in a separate `detail` line (`Key (email)=(ann@example.com) already exists`), and korbase leaves that line on `__cause__`. Use it in your logs if you need it. Do not show it to end users: it can contain other people's data. Show your own text, like "That email is already taken."
+
+### More cases
 
 - **A lost connection.** `ConnectionFailed` is raised when a connection cannot be opened, or when one drops. Check the DSN, the path and the server.
 - **Other errors.** A syntax error or a missing table raises plain `DatabaseError`. This is a bug in the query: fix it, do not catch it.

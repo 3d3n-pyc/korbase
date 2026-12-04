@@ -1,10 +1,26 @@
 # SQLite
 
-**Use this when** you want korbase without a database server: tests, a small app, a script, or one machine with one data file.
+SQLite is a database that lives in one file, so you need no database server. Use it for tests, a small app, a script, or one machine with one data file. korbase uses it through the same `Database`, models and queries as for Postgres: only the DSN changes.
 
-## The idea
+```python
+import asyncio
 
-SQLite is a database that lives in one file. There is nothing to install or start: Python already ships it as the `sqlite3` module. korbase uses it through the same `Database`, models and queries as for Postgres. The DSN is the only thing you change.
+from korbase import Database
+
+
+async def main() -> None:
+    async with await Database.connect("sqlite::memory:") as db:
+        await db.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
+        await db.execute("INSERT INTO notes (body) VALUES (?)", "hello")
+        print(await db.fetch("SELECT id, body FROM notes"))
+
+
+asyncio.run(main())
+```
+
+This opens a database in memory, creates a table, adds a row and prints the rows. Nothing is installed or started: Python already ships SQLite as the `sqlite3` module.
+
+## SQLite or Postgres
 
 Pick SQLite when one machine is enough: unit tests, a local tool, a small site. Pick Postgres when many servers share the data, when many writers work at once, or when you need its richer types and `ALTER TABLE`. SQLite lets many processes read at once, but only one write at a time.
 
@@ -70,11 +86,7 @@ rows = await db.fetch("SELECT id, ok FROM tasks WHERE ok = ? AND id > ?", True, 
 
 ## Transactions and several processes
 
-`db.transaction()` runs `BEGIN IMMEDIATE`, so it takes the write lock at once, not at the first write. A transaction inside one is a [savepoint](glossary.md#savepoint), as on Postgres. An error [rolls back](glossary.md#rollback) the block.
-
-If a query inside the block is cancelled (by `asyncio.timeout`, for example), SQLite rolls the whole transaction back. Any further statement in the block raises `korbase.DatabaseError`, and leaving the block normally raises it too instead of committing. Nested savepoints share this: the whole transaction is aborted.
-
-A `Database` belongs to the event loop that opened it. Open it inside the `asyncio.run` that uses it, and do not share it across `asyncio.run` calls.
+`db.transaction()` runs `BEGIN IMMEDIATE`, so it takes the write lock at once, not at the first write. A transaction inside one is a [savepoint](glossary.md#savepoint), as on Postgres. An error [rolls back](glossary.md#rollback) the block. A cancelled query is a special case: see [Cancelled queries and the event loop](#cancelled-queries-and-the-event-loop).
 
 Only one process writes at a time. A second writer waits for `busy_timeout_ms`, then fails with `korbase.DatabaseBusy`. The original `sqlite3.OperationalError: database is locked` is on `__cause__`. The transaction did not run, so you can retry it (see [Errors](errors.md#retry-when-the-database-is-busy)).
 
@@ -92,6 +104,16 @@ SQLite can only do a few `ALTER TABLE` changes. For these, `make` writes plain s
 - `DROP COLUMN`, `DROP TABLE` and `DROP INDEX`, each with a `-- korbase:review` line.
 
 For every other change, `make` writes the whole [table rebuild](#table-rebuilds) for you. That covers a change of type, nullability, default, primary key, unique constraint or foreign key, a new `NOT NULL` column without a default, and a column with a key or an expression default.
+
+The rebuild is explained under [In depth](#in-depth).
+
+## In depth
+
+### Cancelled queries and the event loop
+
+If a query inside the block is cancelled (by `asyncio.timeout`, for example), SQLite rolls the whole transaction back. Any further statement in the block raises `korbase.DatabaseError`, and leaving the block normally raises it too instead of committing. Nested savepoints share this: the whole transaction is aborted.
+
+A `Database` belongs to the event loop that opened it. Open it inside the `asyncio.run` that uses it, and do not share it across `asyncio.run` calls.
 
 ### Table rebuilds
 
@@ -175,10 +197,10 @@ If the process is killed while the file runs, the version row can stay, and the 
 
 Files written by earlier versions, which hold a review block and your own SQL, still apply as before.
 
-## Going further
+### More behavior
 
 - **Aggregates work as on Postgres.** `count`, `sum`, `avg`, `min`, `max`, `group_by` and `having` are in the query builder (see [Queries](queries.md#aggregates-and-grouping)). Dates and UUIDs come back as Python values, though SQLite stores them as text. Raw SQL is only needed for what the builder does not cover. `make` proposes dropping an index that is not in the models, with a review marker, so move such an index into a model or delete that line.
-- **No arithmetic on Decimals.** A `Decimal` column or value in `+ - * / %` raises `KorbaseError` on SQLite: the text would be computed as a floating point number. Use Postgres, or store whole cents in an `int` field (see [Arithmetic](queries.md#what-korbase-refuses)). A division by zero gives `None` here, and an error on Postgres.
+- **No arithmetic on Decimals.** A `Decimal` column or value in `+ - * / %` raises `KorbaseError` on SQLite: the text would be computed as a floating point number. Use Postgres, or store whole cents in an `int` field (see [Arithmetic](queries.md#what-korbase-refuses_1)). A division by zero gives `None` here, and an error on Postgres.
 - **Decimals compare as text.** `ORDER BY amount` puts `'10.00'` before `'9.00'`, and `SUM(amount)` reads the text as floating point numbers. For money, sort and add in Python, or store whole cents in an `int` field.
 - **One thread per connection.** Each pooled connection owns a thread, so a slow query never blocks the event loop. A `Transaction` keeps its connection until the block ends, and when the pool is empty the next caller waits. With `size=1`, requests that use `kdb.transaction` run one after the other.
 - **Status tags.** `execute` returns Postgres-style tags (`INSERT 0 1`, `UPDATE 3`), so code that reads them works on both.

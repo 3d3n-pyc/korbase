@@ -1,6 +1,29 @@
 # Models
 
-**Use this when** you want to describe your database tables as Python classes.
+A [model](glossary.md#model) is a Python class that describes one table of
+your database. **Use this page when** you want to say which tables you have,
+what columns they hold, and how they link to each other.
+
+The simplest model is a class with `@table("name")` above it. This one
+describes a `users` table with two columns, `id` and `email`:
+
+```python
+import dataclasses
+from typing import Annotated
+
+from korbase import PK, table
+
+
+@table("users")
+@dataclasses.dataclass
+class User:
+    id: Annotated[int, PK()]
+    email: str
+```
+
+`PK()` marks `id` as the primary key, the column that tells rows apart. The
+database numbers it for you. Korbase reads the class when it is decorated, and
+raises `KorbaseError` at import time if the model is not valid.
 
 ## The idea
 
@@ -15,9 +38,8 @@ you point at one row. A [foreign key](glossary.md#foreign-key) is a column
 that holds the primary key of a row in another table. A post stores its
 author's `id`, and that is how the database knows who wrote it.
 
-You mark these facts with small markers inside `Annotated[...]`. Korbase reads
-the class when it is decorated, and raises `KorbaseError` at import time if the
-model is not valid.
+You mark these facts with small markers inside `Annotated[...]`. Here are two
+models that use them:
 
 ```python
 import dataclasses
@@ -113,13 +135,7 @@ class Task:
 Here the index holds only the tasks that have a due date. A query needs to
 repeat the condition, such as `WHERE due IS NOT NULL`, for the database to use it.
 
-- `where` is a SQL predicate written as is after `WHERE`. It must come from
-  trusted code, never from user input, in the same way as `Default(sql=...)`.
-  Korbase only rejects an empty predicate, or one with a `;` or a NUL byte.
-- Changing `where` is a change of the index: `make` drops the index and creates
-  it again with the new predicate.
-- The generated name ignores `where`. Two indexes on the same columns get the
-  same name, and the database rejects the second one. Give one of them `name=`.
+See [Partial indexes](#partial-indexes) for the rules about `where`.
 
 ### Expression indexes
 
@@ -143,17 +159,7 @@ class Account:
 
 Now `Ann` and `ann` cannot both exist.
 
-- Only `lower()` or `upper()` of one column is accepted. Spaces are fine, so
-  `LOWER( name )` is `lower(name)`. Any other entry, such as `trim(name)`,
-  `lower(upper(name))` or `lower(a) || 'x'`, raises `KorbaseError` when the
-  model is declared. korbase reads each index back from the database to compare
-  it with the model, and it can only do that exactly for these two forms.
-- An expression can be mixed with plain columns: `Index("org_id", "lower(email)")`.
-- The generated name is `<table>_lower_<column>_idx`. For `lower(username)`
-  on `accounts`, it is `accounts_lower_username_idx`. `name=` replaces it.
-- A query uses the index only when it repeats the same expression, for example
-  `lower(cols(Account).username) == lower(param("u"))`, or
-  `lower(cols(Account).username).like(...)`.
+See [Expression index rules](#expression-index-rules) for what is accepted and how the index is named.
 
 ### Nullability
 
@@ -165,7 +171,31 @@ A field typed `Optional[T]` can hold [NULL](glossary.md#null), the database's
 author_id: Annotated[Optional[int], FK("users.id", on_delete="set null")] = None
 ```
 
-## Going further
+## In depth
+
+### Partial indexes
+
+- `where` is a SQL predicate written as is after `WHERE`. It must come from
+  trusted code, never from user input, in the same way as `Default(sql=...)`.
+  Korbase only rejects an empty predicate, or one with a `;` or a NUL byte.
+- Changing `where` is a change of the index: `make` drops the index and creates
+  it again with the new predicate.
+- The generated name ignores `where`. Two indexes on the same columns get the
+  same name, and the database rejects the second one. Give one of them `name=`.
+
+### Expression index rules
+
+- Only `lower()` or `upper()` of one column is accepted. Spaces are fine, so
+  `LOWER( name )` is `lower(name)`. Any other entry, such as `trim(name)`,
+  `lower(upper(name))` or `lower(a) || 'x'`, raises `KorbaseError` when the
+  model is declared. korbase reads each index back from the database to compare
+  it with the model, and it can only do that exactly for these two forms.
+- An expression can be mixed with plain columns: `Index("org_id", "lower(email)")`.
+- The generated name is `<table>_lower_<column>_idx`. For `lower(username)`
+  on `accounts`, it is `accounts_lower_username_idx`. `name=` replaces it.
+- A query uses the index only when it repeats the same expression, for example
+  `lower(cols(Account).username) == lower(param("u"))`, or
+  `lower(cols(Account).username).like(...)`.
 
 ### Type mapping
 

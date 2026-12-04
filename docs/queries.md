@@ -3,30 +3,18 @@
 **Use this when** you want to read, add, change or delete rows from Python,
 without writing SQL by hand.
 
-## The idea
-
 A query is a request to the database: "give me the users older than 18", or
 "add this user". Databases read these requests in a language called SQL.
-Korbase builds the SQL for you. You call `select`, `insert`, `update`,
+Korbase builds the SQL for you: you call `select`, `insert`, `update`,
 `delete` or `upsert` on a [model](glossary.md#model), and nothing touches the
 database until you pass the result to `db.run()` or `db.first()`.
 
-Most requests contain values that change: the age, the name typed by a user.
-You write them as plain Python values: `.where(name="Ada")`. Korbase sends
-the SQL text and the values to the database separately, and never pastes a
-value into the text. This is what stops
-[SQL injection](glossary.md#sql-injection): a name like
-`x'; DROP TABLE users; --` is only ever data, so the database never reads it
-as a command.
-
-The results are typed. `db.run(select(User))` is a `list[User]` for your
-editor and for pyright or mypy, so `user.name` autocompletes and a typo is
-flagged before you run anything.
-
 ## Run a query
 
-The examples use this model and run inside an `async` function, with a `db`
-opened like this. The `users` table must exist: see [Migrations](migrations.md).
+This finds the users named Ada and prints them as a list of `User`. The
+examples on this page use this model and run inside an `async` function, with
+a `db` opened like this. The `users` table must exist: see
+[Migrations](migrations.md).
 
 ```python
 import asyncio
@@ -58,6 +46,23 @@ asyncio.run(main())
 `cols(User)` gives you the [columns](glossary.md#column) of a model as
 attributes: `cols(User).name`. An unknown name raises `KorbaseError`.
 
+## Safe and typed
+
+Most requests contain values that change: the age, the name typed by a user.
+You write them as plain Python values: `.where(name="Ada")`. Korbase sends
+the SQL text and the values to the database separately, and never pastes a
+value into the text. This is what stops
+[SQL injection](glossary.md#sql-injection): a name like
+`x'; DROP TABLE users; --` is only ever data, so the database never reads it
+as a command.
+
+The results are typed. `db.run(select(User))` is a `list[User]` for your
+editor and for pyright or mypy, so `user.name` autocompletes and a typo is
+flagged before you run anything.
+
+The SQL shown on this page is for Postgres, which numbers the values `$1`,
+`$2`. SQLite writes `?1`, `?2` instead.
+
 ## What a query returns
 
 Your editor knows the type of the result from the builder you pass:
@@ -78,6 +83,25 @@ changed = await db.run(update(User).set(age=37).where(id=1))   # int
 `db.first()` returns `None` when no row matches, and the type says so: your
 editor reminds you to check. On an `update` or `delete` without
 `.returning()`, `db.first()` raises `KorbaseError`.
+
+## Select
+
+`select` reads rows. Filtering with `where()` is explained in the next
+section.
+
+```python
+q = (
+    select(User)
+    .where(U.age > 18, name="bob")
+    .order_by(U.name.asc(), U.id.desc())
+    .limit(10)
+    .offset(20)
+)
+rows = await db.run(q)
+```
+
+- `order_by()` takes `col.asc()`, `col.desc()` or a plain column (ascending).
+- `limit()` and `offset()` take an `int` or a `param(...)`.
 
 ## Filter with where()
 
@@ -130,24 +154,105 @@ await db.run(select(User).where(U.name.like("art\\_1\\%", escape="\\")))   # mat
 SELECT ... FROM "users" WHERE "users"."name" LIKE $1 ESCAPE '\'
 ```
 
-Never `and`, `or` or `not`: see [Going further](#why-and-and-or-raise).
+Never `and`, `or` or `not`: see [In depth](#why-and-and-or-raise).
 For `+`, `-`, `*`, `/` and `%` on columns, see [Arithmetic](#arithmetic).
 
-## Select
+## Insert
 
 ```python
-q = (
-    select(User)
-    .where(U.age > 18, name="bob")
-    .order_by(U.name.asc(), U.id.desc())
-    .limit(10)
-    .offset(20)
-)
-rows = await db.run(q)
+[user] = await db.run(insert(User).values(name="Ada", age=36))
 ```
 
-- `order_by()` takes `col.asc()`, `col.desc()` or a plain column (ascending).
-- `limit()` and `offset()` take an `int` or a `param(...)`.
+- `values()` lists the columns to write. A column left out gets its default.
+- An insert always returns the written row, with all its columns, so you
+  get the `id` the database chose. There is no `.returning()` on `insert`.
+  `db.run()` gives a list with one row, and `[user] =` takes it out of the
+  list. `db.first()` gives the row directly.
+
+### Insert many rows
+
+To write several rows at once, pass a list of dicts to `rows()`. Korbase
+sends one statement, not one per row.
+
+```python
+users = await db.run(insert(User).rows([
+    {"name": "Ada", "age": 36},
+    {"name": "Alan", "age": 41},
+]))
+# [User(id=1, name='Ada', age=36), User(id=2, name='Alan', age=41)]
+```
+
+Each dict uses the same keys as `values()`. A column left out of every dict
+gets its default. The rows come back in the order you gave them, with the
+values the database chose (such as `id`). The SQL for these two rows is in
+[The SQL Korbase sends](#the-sql-korbase-sends).
+
+Korbase raises `KorbaseError` when:
+
+- the list is empty;
+- the dicts do not all have the same keys (a column cannot be set for one
+  row and left to its default for another: use two inserts);
+- a key is not a column of the model;
+- the statement would bind more than 32766 values (rows times columns).
+  Split the list into batches:
+
+```python
+rows = [{"name": f"user{i}", "age": i} for i in range(20_000)]
+for start in range(0, len(rows), 5_000):
+    await db.run(insert(User).rows(rows[start : start + 5_000]))
+```
+
+`rows()` and `values()` replace each other: the last one you call wins.
+`rows()` also works on `upsert`, see [Upsert](#upsert).
+
+## Update and delete
+
+```python
+changed = await db.run(update(User).set(name="Ada", age=37).where(id=1))
+removed = await db.run(delete(User).where(id=1))
+```
+
+- `update` and `delete` need a `where()`, or the query raises `KorbaseError`.
+  To change or remove every row on purpose, call `.all_rows()`.
+- `db.run()` returns the number of rows changed, as an `int`: `1` if the
+  row existed, `0` if no row matched.
+- To get the rows back instead, add `.returning()`. `db.run()` then returns a
+  list of models, `db.first()` the first:
+
+```python
+[old] = await db.run(delete(User).where(id=1).returning())
+```
+
+## Parameters: queries built once
+
+A plain value is part of the builder: `.where(name="Ada")` is a query about
+Ada, and nothing else. Builders are immutable: `where()` or `limit()`
+returns a new builder and leaves the old one as it was. The first time a
+builder is needed, it [compiles](glossary.md#compiled-query) to SQL text and
+a tuple of slots, and it keeps the result. A builder made inside a function is
+compiled again on every call.
+
+For a query that runs many times with different values, build it once at
+module level, with [parameters](glossary.md#parameter). A parameter is a
+named blank, such as `param("min")`, that you fill in when the query runs.
+Pass the values to `db.run()` by name:
+
+```python
+from korbase import param
+
+ADULTS = select(User).where(U.age > param("min")).order_by(U.name.asc()).limit(param("n"))
+
+rows = await db.run(ADULTS, min=18, n=10)
+rows = await db.run(ADULTS, min=21, n=50)
+```
+
+This compiles once and runs as often as you like, which is the fast way.
+`param()` works in `where()` conditions, `values()`, `set()`, `limit()` and
+`offset()`. A keyword takes one too: `.where(id=param("id"))`.
+
+`db.run(q, **params)` builds the argument list from the slots of the compiled
+query. A missing or an unexpected parameter name raises `KorbaseError`. To see
+the SQL and the slots, see [How a query compiles](#how-a-query-compiles).
 
 ## Aggregates and grouping
 
@@ -174,14 +279,7 @@ rows = await db.run(per_list)   # [(1, 3, 9)]: list 1 has 3 open tasks worth 9 p
 ```
 
 This example uses a `Task` model with the fields `id`, `list_id`, `done` and
-`points`. On Postgres it sends this SQL:
-
-```sql
-SELECT "tasks"."list_id", count(*), sum("tasks"."points") FROM "tasks" WHERE "tasks"."done" = $1 GROUP BY "tasks"."list_id" HAVING count(*) > $2 ORDER BY count(*) DESC LIMIT $3
-```
-
-On SQLite the SQL is the same, with `?1`, `?2` and `?3` in place of `$1`,
-`$2` and `$3`.
+`points`. Its SQL is in [The SQL Korbase sends](#the-sql-korbase-sends).
 
 `columns()` replaces the whole row with the items you list, so each result
 is a tuple, in the order you gave. `group_by()` makes one row per value of the
@@ -201,9 +299,8 @@ column. `having()` keeps only the groups that match, as `where()` keeps rows.
 `sum`, `avg`, `min` and `max` give `None` when there is nothing to add up,
 and `count` gives `0`. Values come back as the column type, not as raw
 database values. `min()` of a `date` column is a `date`, also on SQLite,
-which stores dates as text. `avg` is a `float` on both databases: Postgres
-would otherwise return a `Decimal`, so Korbase casts it
-(`CAST(avg(col) AS DOUBLE PRECISION)`). SQLite already returns a float.
+which stores dates as text. `avg` is a `float` on both databases: see
+[Differences between Postgres and SQLite](#differences-between-postgres-and-sqlite).
 
 An aggregate can go in `having()`, with `>`, `<`, `==` and the other
 operators, and in `order_by()`, with `.asc()` or `.desc()`.
@@ -239,7 +336,7 @@ first time you run it:
   `group_by()`. The database could not tell which value to show.
 - `having()` on a query with no aggregate and no `group_by()`.
 
-Two more limits:
+More limits:
 
 - `.load()` is not available on a `columns()` query. It has no rows of the
   model to fill.
@@ -254,80 +351,6 @@ Aggregates also work over a join: see [Joins](relations.md#joins).
 The editor knows the type of each tuple for up to six items in `columns()`.
 Calling `columns()` again replaces the list, and clears `group_by()` and
 `having()`.
-
-## Insert
-
-```python
-[user] = await db.run(insert(User).values(name="Ada", age=36))
-```
-
-- `values()` lists the columns to write. A column left out gets its default.
-- An insert always returns the written row, with all its columns, so you
-  get the `id` the database chose. There is no `.returning()` on `insert`.
-  `db.run()` gives a list with one row, and `[user] =` takes it out of the
-  list. `db.first()` gives the row directly.
-
-### Insert many rows
-
-To write several rows at once, pass a list of dicts to `rows()`. Korbase
-sends one statement, not one per row.
-
-```python
-users = await db.run(insert(User).rows([
-    {"name": "Ada", "age": 36},
-    {"name": "Alan", "age": 41},
-]))
-# [User(id=1, name='Ada', age=36), User(id=2, name='Alan', age=41)]
-```
-
-Each dict uses the same keys as `values()`. A column left out of every dict
-gets its default. The rows come back in the order you gave them, with the
-values the database chose (such as `id`).
-
-The SQL for these two rows:
-
-```sql
--- Postgres
-INSERT INTO "users" ("name", "age") VALUES ($1, $2), ($3, $4) RETURNING "id", "name", "age"
--- SQLite
-INSERT INTO "users" ("name", "age") VALUES (?1, ?2), (?3, ?4) RETURNING "id", "name", "age"
-```
-
-Korbase raises `KorbaseError` when:
-
-- the list is empty;
-- the dicts do not all have the same keys (a column cannot be set for one
-  row and left to its default for another: use two inserts);
-- a key is not a column of the model;
-- the statement would bind more than 32766 values (rows times columns).
-  Split the list into batches:
-
-```python
-rows = [{"name": f"user{i}", "age": i} for i in range(20_000)]
-for start in range(0, len(rows), 5_000):
-    await db.run(insert(User).rows(rows[start : start + 5_000]))
-```
-
-`rows()` and `values()` replace each other: the last one you call wins.
-`rows()` also works on `upsert`, see below.
-
-## Update and delete
-
-```python
-changed = await db.run(update(User).set(name="Ada", age=37).where(id=1))
-removed = await db.run(delete(User).where(id=1))
-```
-
-- `update` and `delete` need a `where()`, or the query raises `KorbaseError`.
-  To change or remove every row on purpose, call `.all_rows()`.
-- `db.run()` returns the number of rows changed, as an `int`: `1` if the
-  row existed, `0` if no row matched.
-- To get the rows back instead, add `.returning()`. `db.run()` then returns a
-  list of models, `db.first()` the first:
-
-```python
-[old] = await db.run(delete(User).where(id=1).returning())
-```
 
 ## Arithmetic
 
@@ -345,16 +368,11 @@ await db.run(update(Account).set(balance=A.balance - 10).where(id=1))
 ```
 
 This example uses an `Account` model with the fields `id` and `balance`, and
-a `Line` model with `id`, `qty` and `price`. On Postgres it sends this SQL:
-
-```sql
-UPDATE "accounts" SET "balance" = ("accounts"."balance" - $1) WHERE "accounts"."id" = $2
-```
-
-On SQLite the SQL is the same, with `?1` and `?2`. The `10` is a bound value,
+a `Line` model with `id`, `qty` and `price`. The `10` is a bound value,
 like any other value in Korbase: it is never pasted into the SQL text. Each
 operation is wrapped in parentheses, so the order you wrote is the order the
-database uses.
+database uses. The SQL for this page's arithmetic examples is in
+[The SQL Korbase sends](#the-sql-korbase-sends).
 
 An arithmetic expression can go in four places:
 
@@ -375,13 +393,6 @@ await db.run(update(Account).set(balance=A.balance * param("rate")).where(id=1),
 ```
 
 A `param()` in arithmetic takes the type of the column beside it, and korbase checks the value you pass when the query runs. Here `balance` is an `int`, so `rate=2` works and `rate=1.5` raises `KorbaseError`: Postgres would round the result and SQLite would store a float in an integer column.
-
-```sql
-SELECT "lines"."id", "lines"."qty", "lines"."price" FROM "lines" WHERE ("lines"."qty" * "lines"."price") > $1
-SELECT "lines"."id", ("lines"."qty" * "lines"."price") FROM "lines"
-SELECT "lines"."id", "lines"."qty", "lines"."price" FROM "lines" ORDER BY ("lines"."qty" + "lines"."price") DESC
-UPDATE "accounts" SET "balance" = ("accounts"."balance" * $1) WHERE "accounts"."id" = $2
-```
 
 An operand is a column, a plain value, or a `param(...)`. The value can be on
 the left too: `100 - L.qty` gives `($1 - "lines"."qty")`. Put parentheses
@@ -404,17 +415,8 @@ before you run anything.
 
 Division follows the database. Two integers give an integer, and the
 fraction is dropped: `7 / 2` is `3` on both Postgres and SQLite. To get a
-fraction, use a float: `L.qty / 2.0`.
-
-On Postgres, a float value is sent with a cast, `$1::float8`, and a `Decimal`
-with `$1::numeric`, so the database never has to guess the type.
-
-### Dividing by zero
-
-The two databases differ. Postgres stops the query, and `db.run()` raises
-`korbase.DatabaseError`. SQLite does not fail: the result is `NULL`, which
-comes back as `None`. If the divisor can be zero, check for it in `where()`,
-or test the value in Python.
+fraction, use a float: `L.qty / 2.0`. Dividing by zero is different on the two
+databases: see [Differences between Postgres and SQLite](#differences-between-postgres-and-sqlite).
 
 ### What Korbase refuses
 
@@ -457,11 +459,9 @@ await db.run(update(Comment).set(created=C.created + param("shift")).where(id=1)
 - These raise `KorbaseError`: a time column (its value wraps at midnight),
   `date - date` and `datetime - datetime`, `timedelta - column`, and any
   operand that is not a `timedelta`, such as `C.created + 1`.
-- On SQLite, the shift is computed to the microsecond, in the text format
-  Korbase writes, so comparisons and `order_by()` stay correct. This depends on
-  that format. A row written by another tool in a different format, such as
-  `YYYY-MM-DD HH:MM:SS` without microseconds, gives wrong or `NULL` results.
-  Rewrite such rows in Korbase's format first.
+- SQLite computes the shift in its own way, and it depends on the text format
+  of the stored dates: see
+  [Differences between Postgres and SQLite](#differences-between-postgres-and-sqlite).
 
 To find the rows older than 30 days, compute the bound in Python. It is the
 simplest form, and a comparison with a value can use an index on the column:
@@ -495,19 +495,15 @@ UPDATE "users" SET "age" = coalesce("users"."age", $1) WHERE "users"."id" = $2
   of characters in text.
 - `coalesce(a, b, ...)` gives the first value that is not `NULL`. Its type is
   the type of the first argument that has one.
+- `now()` is the current UTC time, from the database clock. What it returns on
+  SQLite is described in
+  [Differences between Postgres and SQLite](#differences-between-postgres-and-sqlite).
 - `func("name", *args, type=int)` calls `name(...)`. The name may hold only
   letters, digits and underscores, otherwise `KorbaseError` is raised.
   Korbase does not check that the function exists: the database reports an
   unknown name when the query runs. `type=` gives the Python type of the
   result, which your editor uses. Plain values are bound, as always.
 - `count()` is an aggregate, see [Aggregates and grouping](#aggregates-and-grouping).
-
-### now()
-
-`now()` is the current UTC time, from the database clock. On Postgres it is
-`now()`. SQLite has no clock type, so `now()` gives text in the form Korbase
-writes for timezone-aware datetimes, such as `2026-12-03T10:00:00.123000+00:00`.
-On SQLite the precision is milliseconds, and the last three digits are zeros.
 
 ### Where a function can go
 
@@ -566,6 +562,12 @@ SELECT DISTINCT "users"."age" FROM "users" ORDER BY "users"."age"
 It works with `columns()`, `order_by()`, `limit()` and joins. On a full model,
 it removes rows that are identical in every column.
 
+## Joins
+
+To read columns of two or three tables side by side, in one query, use
+`join()`. It is explained in [Relations](relations.md#joins). The next section
+covers the case of a table joined to itself.
+
 ## Aliases and self-joins
 
 A table can join to itself: a follow link points from one account to another
@@ -598,9 +600,9 @@ rows = await db.run(friends, me=1)   # a list of one-item tuples
   raises `KorbaseError`. Two aliases with the same name in one query are
   refused too.
 - A column of a table that is not in the query is refused. For example,
-  `select(Follow).where(cols(Account).id == 1)` raises `KorbaseError`. Before
-  this change it built SQL that the database rejected. Add the table with
-  `join()`, or move the condition into a subquery.
+  `select(Follow).where(cols(Account).id == 1)` raises `KorbaseError`. Without
+  this check, Korbase would build SQL that the database rejects. Add the table
+  with `join()`, or move the condition into a subquery.
 
 ## Subqueries
 
@@ -742,16 +744,10 @@ users = await db.run(
 )
 ```
 
-```sql
--- Postgres
-INSERT INTO "users" ("id", "name", "age") VALUES ($1, $2, $3), ($4, $5, $6) ON CONFLICT ("id") DO UPDATE SET "name" = EXCLUDED."name", "age" = EXCLUDED."age" RETURNING "id", "name", "age"
--- SQLite
-INSERT INTO "users" ("id", "name", "age") VALUES (?1, ?2, ?3), (?4, ?5, ?6) ON CONFLICT ("id") DO UPDATE SET "name" = EXCLUDED."name", "age" = EXCLUDED."age" RETURNING "id", "name", "age"
-```
-
 The same rules apply. One more: two rows with the same conflict key (here,
 the same `id`) raise `KorbaseError`, because the database could not tell
-which one should win.
+which one should win. The SQL is in
+[The SQL Korbase sends](#the-sql-korbase-sends).
 
 ### Set the columns a clash updates
 
@@ -807,6 +803,14 @@ inserts a new one, so delete cascades can run and the row gets a new rowid.
 Use an upsert instead, with `.set(...)` to choose the columns a clash writes.
 The row is updated in place.
 
+## Row locks
+
+`for_update()` locks the rows that a `select` reads, until your transaction
+ends. Use it to read a row and write it back without someone else changing it
+in between. It only makes sense inside `db.transaction()`. How to use it,
+including `skip_locked` and `nowait`, is in
+[Locking rows](transactions.md#locking-rows).
+
 ## Typed columns
 
 `cols(Post).titel` is a typo, and by default nothing tells you until the
@@ -858,38 +862,13 @@ editor. Use `.where(P.title == "x")` when you want the editor to check it.
 And `@table` keeps the class type, so `db.run(select(Post))` is a
 `list[Post]` even without the generated module.
 
-## Going further
+## In depth
 
-### Parameters: queries built once
-
-A plain value is part of the builder: `.where(name="Ada")` is a query about
-Ada, and nothing else. Builders are immutable: `where()` or `limit()`
-returns a new builder and leaves the old one as it was. The first time a
-builder is needed, it [compiles](glossary.md#compiled-query) to SQL text and
-a tuple of slots, and it keeps the result. A builder made inside a function is
-compiled again on every call.
-
-For a query that runs many times with different values, build it once at
-module level, with [parameters](glossary.md#parameter). A parameter is a
-named blank, such as `param("min")`, that you fill in when the query runs.
-Pass the values to `db.run()` by name:
-
-```python
-from korbase import param
-
-ADULTS = select(User).where(U.age > param("min")).order_by(U.name.asc()).limit(param("n"))
-
-rows = await db.run(ADULTS, min=18, n=10)
-rows = await db.run(ADULTS, min=21, n=50)
-```
-
-This compiles once and runs as often as you like, which is the fast way.
-`param()` works in `where()` conditions, `values()`, `set()`, `limit()` and
-`offset()`. A keyword takes one too: `.where(id=param("id"))`.
+### How a query compiles
 
 Postgres takes positional arguments: `$1`, `$2`. SQLite writes `?1`, `?2`
-instead; the rest of this page shows Postgres. `compile()` returns the SQL
-and one slot per `$n`, in order. A slot is a `param(...)` or a fixed value.
+instead. `compile()` returns the SQL and one slot per `$n`, in order. A slot is
+a `param(...)` or a fixed value.
 
 ```python
 import dataclasses
@@ -919,13 +898,15 @@ It prints the SQL, then the slots `['min', 'bob', 10]`:
 SELECT "users"."id", "users"."name", "users"."age" FROM "users" WHERE ("users"."age" >= $1 AND "users"."name" = $2) LIMIT $3
 ```
 
-- The same named parameter used twice gets the same `$n`.
-- `db.run(q, **params)` builds the argument list from the slots. A missing or
-  an unexpected parameter name raises `KorbaseError`.
+The same named parameter used twice gets the same `$n`.
 
-### The SQL behind each builder
+### The SQL Korbase sends
 
-A plain value and a `param(...)` give the same SQL: each one is a `$n`.
+A plain value and a `param(...)` give the same SQL: each one is a `$n`. The
+SQL below is for Postgres. On SQLite it is the same, with `?1`, `?2` and so on
+in place of `$1`, `$2`.
+
+The basic builders:
 
 ```sql
 SELECT "users"."id", "users"."name", "users"."age" FROM "users" WHERE ("users"."age" > $1 AND "users"."name" = $2) ORDER BY "users"."name" ASC, "users"."id" DESC LIMIT $3 OFFSET $4
@@ -934,6 +915,79 @@ UPDATE "users" SET "name" = $1, "age" = $2 WHERE "users"."id" = $3
 DELETE FROM "users" WHERE "users"."id" = $1
 INSERT INTO "users" ("id", "name", "age") VALUES ($1, $2, $3) ON CONFLICT ("id") DO UPDATE SET "name" = EXCLUDED."name", "age" = EXCLUDED."age" RETURNING "id", "name", "age"
 ```
+
+The aggregate query of [Aggregates and grouping](#aggregates-and-grouping):
+
+```sql
+SELECT "tasks"."list_id", count(*), sum("tasks"."points") FROM "tasks" WHERE "tasks"."done" = $1 GROUP BY "tasks"."list_id" HAVING count(*) > $2 ORDER BY count(*) DESC LIMIT $3
+```
+
+The two rows of [Insert many rows](#insert-many-rows):
+
+```sql
+-- Postgres
+INSERT INTO "users" ("name", "age") VALUES ($1, $2), ($3, $4) RETURNING "id", "name", "age"
+-- SQLite
+INSERT INTO "users" ("name", "age") VALUES (?1, ?2), (?3, ?4) RETURNING "id", "name", "age"
+```
+
+The first example of [Arithmetic](#arithmetic):
+
+```sql
+UPDATE "accounts" SET "balance" = ("accounts"."balance" - $1) WHERE "accounts"."id" = $2
+```
+
+The four places an arithmetic expression can go, in the order of the example:
+
+```sql
+SELECT "lines"."id", "lines"."qty", "lines"."price" FROM "lines" WHERE ("lines"."qty" * "lines"."price") > $1
+SELECT "lines"."id", ("lines"."qty" * "lines"."price") FROM "lines"
+SELECT "lines"."id", "lines"."qty", "lines"."price" FROM "lines" ORDER BY ("lines"."qty" + "lines"."price") DESC
+UPDATE "accounts" SET "balance" = ("accounts"."balance" * $1) WHERE "accounts"."id" = $2
+```
+
+The upsert of many rows, from [Upsert](#upsert):
+
+```sql
+-- Postgres
+INSERT INTO "users" ("id", "name", "age") VALUES ($1, $2, $3), ($4, $5, $6) ON CONFLICT ("id") DO UPDATE SET "name" = EXCLUDED."name", "age" = EXCLUDED."age" RETURNING "id", "name", "age"
+-- SQLite
+INSERT INTO "users" ("id", "name", "age") VALUES (?1, ?2, ?3), (?4, ?5, ?6) ON CONFLICT ("id") DO UPDATE SET "name" = EXCLUDED."name", "age" = EXCLUDED."age" RETURNING "id", "name", "age"
+```
+
+### Differences between Postgres and SQLite
+
+**Average.** `avg` is a `float` on both databases. Postgres would otherwise
+return a `Decimal`, so Korbase casts it (`CAST(avg(col) AS DOUBLE PRECISION)`).
+SQLite already returns a float.
+
+**Typed values in arithmetic.** On Postgres, a float value is sent with a
+cast, `$1::float8`, and a `Decimal` with `$1::numeric`, so the database never
+has to guess the type.
+
+**Dividing by zero.** Postgres stops the query, and `db.run()` raises
+`korbase.DatabaseError`. SQLite does not fail: the result is `NULL`, which
+comes back as `None`. If the divisor can be zero, check for it in `where()`,
+or test the value in Python.
+
+**`now()`.** It is the current UTC time, from the database clock. On Postgres
+it is `now()`. SQLite has no clock type, so `now()` gives text in the form
+Korbase writes for timezone-aware datetimes, such as
+`2026-12-03T10:00:00.123000+00:00`. On SQLite the precision is milliseconds,
+and the last three digits are zeros.
+
+**Date shifts.** On SQLite, the shift is computed to the microsecond, in the
+text format Korbase writes, so comparisons and `order_by()` stay correct. This
+depends on that format. A row written by another tool in a different format,
+such as `YYYY-MM-DD HH:MM:SS` without microseconds, gives wrong or `NULL`
+results. Rewrite such rows in Korbase's format first.
+
+**Decimals.** Arithmetic on `Decimal` is refused on SQLite, and `sum()` of a
+`Decimal` column is computed in floating point there: see
+[What Korbase refuses](#what-korbase-refuses).
+
+**Operators.** `ilike()` is `LIKE` on SQLite, and `in_()` compiles to
+`IN (SELECT value FROM json_each(?n))`. See [Operators](#operators).
 
 ### NULL: `None`, `== None` and `is_null()`
 
