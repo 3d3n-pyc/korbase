@@ -76,6 +76,16 @@ def _translate(exc: Exception) -> DatabaseError | None:
     return None
 
 
+def _row_error(exc: Exception) -> Exception | None:
+    """Return the error raised while building a row, which korpg wraps in an `InterfaceError`."""
+    import korpg
+
+    cause = exc.__cause__
+    if type(exc) is korpg.InterfaceError and cause is not None and not type(cause).__module__.startswith("korpg"):
+        return cause if isinstance(cause, Exception) else None
+    return None
+
+
 def _translated(fn: Callable[_P, CoroutineType[Any, Any, _T]]) -> Callable[_P, CoroutineType[Any, Any, _T]]:
     """Re-raise korpg errors from the async function `fn` as Korbase errors."""
 
@@ -85,6 +95,9 @@ def _translated(fn: Callable[_P, CoroutineType[Any, Any, _T]]) -> Callable[_P, C
         try:
             return await fn(*args, **kwargs)
         except Exception as exc:
+            row_error = _row_error(exc)
+            if row_error is not None:
+                raise row_error from None
             err = _translate(exc)
             if err is None:
                 raise

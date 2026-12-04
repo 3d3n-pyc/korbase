@@ -464,7 +464,7 @@ docs = [
 [package.metadata]
 requires-dist = [
     { name = "asyncpg", marker = "extra == 'asyncpg'", specifier = ">=0.30" },
-    { name = "korpg", marker = "extra == 'korpg'", specifier = ">=0.1" },
+    { name = "korpg", marker = "extra == 'korpg'", specifier = ">=0.2" },
     { name = "korvex", marker = "extra == 'korvex'", specifier = ">=1.0.0rc5" },
 ]
 provides-extras = ["korpg", "asyncpg", "korvex"]
@@ -472,7 +472,7 @@ provides-extras = ["korpg", "asyncpg", "korvex"]
 [package.metadata.requires-dev]
 dev = [
     { name = "asyncpg", specifier = ">=0.30" },
-    { name = "korpg", specifier = ">=0.1" },
+    { name = "korpg", specifier = ">=0.2" },
     { name = "korvex", specifier = ">=1.0.0rc5" },
     { name = "msgspec" },
     { name = "pyright", specifier = ">=1.1.400" },
@@ -487,22 +487,22 @@ docs = [
 
 [[package]]
 name = "korpg"
-version = "0.1.0"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/e9/63/96199b6da0197d80d2ecd73d0de5bf51cc9dff38ab53ae64c7c335cb0965/korpg-0.1.0.tar.gz", hash = "sha256:cdf2c617a68af9282f5d98c651cf167a51170f6efee1c6704ac18ccb2b9cc443", size = 88216, upload-time = "2026-12-04T10:01:02.863Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/52/c7/fe157d26170febb2cfc8d0dc6172f79902bd93ea0089c58effefe544be35/korpg-0.2.0.tar.gz", hash = "sha256:5ea5280c56f0fd42ce5f071311ec40a02f0248d0a4d9bf15dfa9ef131e2397bc", size = 120213, upload-time = "2026-12-04T14:42:37.802Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4c/40/f233d810742905f443e4c9c9df563579e3e09b06456038e6bc517825c8fb/korpg-0.1.0-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:de2759f624ed7dce657773d82d6745691f53b8c80ae29e45932e4ee0831d978c", size = 430581, upload-time = "2026-12-04T10:00:47.53Z" },
-    { url = "https://files.pythonhosted.org/packages/fb/f2/27a5318703c51c513dfebaaa147c524077cf281cc771852533d4461ce199/korpg-0.1.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:a1817339b3e52d29a4b8c389e84506ac3e8d330aa7f1ed71ec16b00a6df51374", size = 427841, upload-time = "2026-12-04T10:00:48.805Z" },
-    { url = "https://files.pythonhosted.org/packages/62/e5/11ccc56741eb2ca88e09a665f44e084e31f98ebd6b15aff62a111c6aba6d/korpg-0.1.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:2331f7a92dd42c7709334beb41d19fefc77f36084a04c00a6a427fd82ef7ee3f", size = 468102, upload-time = "2026-12-04T10:00:50.075Z" },
-    { url = "https://files.pythonhosted.org/packages/80/b2/73f05fb1d573dd25596ec103449df2d198d7a31c70def48381abd6525017/korpg-0.1.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:8853294fad677618d8b8a4789a34e4171cbb7aa14816f8f4f86996efd443aba2", size = 477083, upload-time = "2026-12-04T10:00:51.499Z" },
-    { url = "https://files.pythonhosted.org/packages/71/72/5d1812b00e88f5f0abeb67845cbb1959ac5b2a96e4d13fc06a1a8ebc059c/korpg-0.1.0-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:bb727513ac4d92751c6823c9a179dc519f266081f74e5efca5593ee379a5b91b", size = 646129, upload-time = "2026-12-04T10:00:53.057Z" },
-    { url = "https://files.pythonhosted.org/packages/4d/a5/5733671f09159de20d0d852330e1a1f79b9dd3aa1a409befed0f5b0cd396/korpg-0.1.0-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:066459c6e724828fb7d08e97db31fefd4bd694408440f63767cc6075ce38df43", size = 680880, upload-time = "2026-12-04T10:00:54.364Z" },
-    { url = "https://files.pythonhosted.org/packages/18/ae/bc7410aaf14228f0448bfbbcaeb4100862e0fb0107b05d983e2449b30f69/korpg-0.1.0-cp310-abi3-win_amd64.whl", hash = "sha256:838610900c505afb816e5a5a99d62c9a4e0c831918a43ca9ec59226047694e1c", size = 327925, upload-time = "2026-12-04T10:00:55.612Z" },
-    { url = "https://files.pythonhosted.org/packages/0e/a8/7a6b4da6b84a7ec122906892ab5fcdbfff472dc1df289709d73997713d0d/korpg-0.1.0-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:51b0e35687856ce58321f67fc54a887528033f150bcf321c4682416dea2be278", size = 428562, upload-time = "2026-12-04T10:00:56.819Z" },
-    { url = "https://files.pythonhosted.org/packages/91/e3/f176222e41949c8bd5b3a625cf3f939f5c197e03e649bc6ae9f0e17b623e/korpg-0.1.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:35ba3d0dd3fdb503e828aea9b4038389caaf47ff9dd3947726529d6bd93c222c", size = 418417, upload-time = "2026-12-04T10:00:58.188Z" },
-    { url = "https://files.pythonhosted.org/packages/1f/22/be04732456c98f2beaef9f4442ad688262dbd92d65cc4441e857d56103a9/korpg-0.1.0-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:c4bdb32c507b51cd262870da12d230c40bea80dcc63b6ce61eb335bcbd4ec688", size = 462027, upload-time = "2026-12-04T10:00:59.323Z" },
-    { url = "https://files.pythonhosted.org/packages/3f/26/e00b54165a2398c0fd5bb4d26d6a6bd88dac693fb749f2aeeadd9fa0982b/korpg-0.1.0-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:ae1e1423f3d07dc78f51bf5b9f63a5abbf6a9b54aa238c3a05de7c99383e0fc6", size = 469374, upload-time = "2026-12-04T10:01:00.603Z" },
-    { url = "https://files.pythonhosted.org/packages/3a/0d/5d38bb6295e3071e63e1aba3ce0eb68633988f26bb7bfbb66510aff00778/korpg-0.1.0-cp314-cp314t-win_amd64.whl", hash = "sha256:8f5f60d3b79a99a40307e2b8ac95196bc952b2bb96f37d3a0637b19fec7278ba", size = 321633, upload-time = "2026-12-04T10:01:01.781Z" },
+    { url = "https://files.pythonhosted.org/packages/46/df/29c1a10b9709f0fb067880bf69a9cf0849bcfb186afd7153cfafb5c34499/korpg-0.2.0-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:effb3f5291c4566780bc2ac17972b7e4014bf45a2849d4bbc751debb1bc2847b", size = 495673, upload-time = "2026-12-04T14:42:21.991Z" },
+    { url = "https://files.pythonhosted.org/packages/68/a2/5d5be141a5e113bf17f91b01b8af88b26107f09d79a15971ed54a6e5e286/korpg-0.2.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:1316ceb9e147c92e51ae70150e69dd85b99bd507d19d20ae00fa134abd778f3f", size = 489792, upload-time = "2026-12-04T14:42:23.675Z" },
+    { url = "https://files.pythonhosted.org/packages/17/66/d58042a2d9dd82d642dd8812457efab130a717998fd2670dcc1d4329f4da/korpg-0.2.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:efc016a9f8c3658b85a299e4495d36a18934d8a278c23196a73e1c636a0f1a5c", size = 534300, upload-time = "2026-12-04T14:42:24.804Z" },
+    { url = "https://files.pythonhosted.org/packages/07/98/7ee6f25f7d80ae771b62571f2887d2449eb4dda7ff0c2ee677bb473d1b69/korpg-0.2.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:b902171bb48be9ec6cea971cbfddf9412cffbd5b091bdf83cf7897232e0a8913", size = 543498, upload-time = "2026-12-04T14:42:25.968Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/2e/715786b5096ce3e943fc49b3df55716afd710c1e2118dde70bf261c440e9/korpg-0.2.0-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:651459bf3052dc9d7ce1121b444732e52301d0db74b836190d077c31acacb4e4", size = 713634, upload-time = "2026-12-04T14:42:27.578Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/ca/aee031ee345c39a059d5964035d1607fc357c203b407f12eeb4c779e66db/korpg-0.2.0-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:5a7888c0963de1dae68371224d44532268405c47345d9e424efbd231b923dca9", size = 747213, upload-time = "2026-12-04T14:42:28.801Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/37/b3691104ade2e798abbdff50c5a1d0b4fd78d773304e9b76760bf583021c/korpg-0.2.0-cp310-abi3-win_amd64.whl", hash = "sha256:eeffab81ea4f3060690206d2f687d6c0b865d7b00a2df243454f6f4e72c7a7ab", size = 390883, upload-time = "2026-12-04T14:42:30.257Z" },
+    { url = "https://files.pythonhosted.org/packages/94/16/3250e4cab5def11253d972c0ac1b6737a6e97d7eab03e79ef58b3709f531/korpg-0.2.0-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:c1277e4acc691bd0798197331e3d71127aba5184ff683b4408be5919a466c040", size = 491984, upload-time = "2026-12-04T14:42:31.571Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/76/25e4ef1d8705fb2b9ac0109d3b61369ea5910878257a69e6bf22a2b4300b/korpg-0.2.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:923ba125d52218fc86545eb16986b9a9a2032e3b4fd423b72523496fad66a12d", size = 480959, upload-time = "2026-12-04T14:42:32.694Z" },
+    { url = "https://files.pythonhosted.org/packages/94/05/739d356f4021787022972c74a835773d08b78cf77fc34dd7e552abb0347b/korpg-0.2.0-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:9ceafe3b380b5bfcb865a56786bac9ccba452a7d97a604dbc5e5990dd39f67e2", size = 526772, upload-time = "2026-12-04T14:42:33.926Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/73/2382e8d1ae556ef04de0b3b9814587ee65cbe980e0473e2a8688bb91707f/korpg-0.2.0-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:7fd7658bf31b439aa63de7c8632e1f93b15e35b5a7ab65c7e8f5215fe83eb144", size = 534461, upload-time = "2026-12-04T14:42:35.335Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/44/4315a046d54319d073be8768719127bd29201891db355aab7b224f842e95/korpg-0.2.0-cp314-cp314t-win_amd64.whl", hash = "sha256:ec5e0e659b66e1020436c9913d015cb00d63acb0aae7075df9178754abea5cdc", size = 384001, upload-time = "2026-12-04T14:42:36.548Z" },
 ]
 
 [[package]]

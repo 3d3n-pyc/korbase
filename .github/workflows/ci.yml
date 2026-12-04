@@ -64,3 +64,8 @@ jobs:
       # turns the GIL back on, which would undo the point.
       - name: Tests
         run: uv run --no-sync pytest ${{ endsWith(matrix.python, 't') && '-W error::RuntimeWarning' || '' }}
+
+      - name: Tests (korpg driver)
+        run: uv run --no-sync pytest ${{ endsWith(matrix.python, 't') && '-W error::RuntimeWarning' || '' }}
+        env:
+          KORBASE_TEST_BACKEND: korpg
