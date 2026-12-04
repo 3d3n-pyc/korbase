@@ -265,6 +265,7 @@ class _Ordered(_Filtered[M]):
         self._offset: Optional[Slot] = None
         self._joins: tuple[Join, ...] = ()
         self._distinct = False
+        self._lock: Optional[str] = None
 
     def limit(self: _Q, value: Union[Param, int]) -> _Q:
         """Return at most `value` rows."""
@@ -277,6 +278,22 @@ class _Ordered(_Filtered[M]):
     def distinct(self: _Q) -> _Q:
         """Drop duplicate rows from the result (`SELECT DISTINCT`)."""
         return self._replace(_distinct=True)
+
+    def for_update(self: _Q, *, skip_locked: bool = False, nowait: bool = False) -> _Q:
+        """Lock the selected rows until the transaction ends (`FOR UPDATE`).
+
+        Use it inside `db.transaction()`. With `skip_locked=True`, rows locked
+        by another transaction are left out; with `nowait=True`, a locked row
+        raises `DatabaseBusy` at once. The two cannot be combined, nor used
+        with `distinct()`, aggregates or `group_by()`.
+
+        On SQLite the clause is dropped without error: korbase's SQLite
+        transactions start with `BEGIN IMMEDIATE`, which already locks the
+        whole database against other writers.
+        """
+        if skip_locked and nowait:
+            raise KorbaseError("for_update() takes skip_locked or nowait, not both")
+        return self._replace(_lock="SKIP LOCKED" if skip_locked else "NOWAIT" if nowait else "")
 
     @overload
     def columns(self, a: _Item[X1], /) -> SelectColumns[tuple[X1]]: ...
@@ -451,7 +468,17 @@ def _finish(query: Any, sql: str, ctx: ParamCollector, middle: Any = None) -> st
         sql += f" LIMIT {ctx.add(query._limit)}"
     if query._offset is not None:
         sql += f" OFFSET {ctx.add(query._offset)}"
-    return sql
+    return sql + _lock_sql(query, ctx)
+
+
+def _lock_sql(query: Any, ctx: ParamCollector) -> str:
+    """Return the `FOR UPDATE` clause (empty on SQLite), after checking the query allows it."""
+    if query._lock is None:
+        return ""
+    aggregated = getattr(query, "_group", ()) or any(isinstance(c, Aggregate) for c in getattr(query, "_columns", ()))
+    if query._distinct or aggregated:
+        raise KorbaseError("for_update() cannot be used with distinct(), aggregates or group_by()")
+    return ctx.dialect.lock_clause(query._lock)
 
 
 class SelectColumns(_Ordered[Any], Generic[R]):
