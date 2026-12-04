@@ -90,7 +90,7 @@ In korbase: the `PK()` marker. A single `int` key is an identity column, which t
 
 A link between two tables, like a user and their posts, usually built on a foreign key. It lets you load the related rows together.
 
-In korbase: `Rel("fk_field")` on a field that is not a column. See [Relations](relations.md).
+In korbase: `Rel(fk="author_id")` on a field that is not a column. See [Relations](relations.md).
 
 ## Review marker
 

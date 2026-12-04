@@ -271,10 +271,38 @@ name the first time the relation is used, in the module that defines the
 model. If it cannot be found, loading raises `KorbaseError` with
 `cannot resolve`.
 
-### Limits
+### Composite keys
 
-Composite primary keys are not supported yet. If the column to match is part
-of a composite key and no `FK` marker names another column, loading raises
-`KorbaseError`.
+A relation can match a composite primary key. Pass a tuple of field names to
+`Rel`, one name per column of the key, in the key's order:
+
+```python
+@table("members")
+@dataclasses.dataclass
+class Member:
+    org_id: Annotated[int, PK()]
+    user_id: Annotated[int, PK()]
+    name: str
+    notes: Annotated[list[Note], Rel(fk=("org_id", "user_id"))] = dataclasses.field(default_factory=list)
+
+
+@table("notes")
+@dataclasses.dataclass
+class Note:
+    id: Annotated[int, PK()]
+    org_id: Optional[int]
+    user_id: Optional[int]
+    member: Annotated[Optional[Member], Rel(fk=("org_id", "user_id"))] = None
+```
+
+- The tuple must have as many names as the key has columns. A mismatch raises
+  `KorbaseError`. For a one-to-many relation it is raised when the model is
+  declared. For a many-to-one relation it is raised when the query runs, because
+  the target model may be a forward reference that is not defined yet.
+- A row with a `NULL` in any part of its key gets no parent. A many-to-one
+  field is `None`.
+- Korbase fetches the matching rows in batches, with a condition such as
+  `(org_id, user_id) IN (...)`, so a large load works. A relation with many
+  keys can take more than one extra query.
 
 **Next:** [Transactions and raw SQL](transactions.md)

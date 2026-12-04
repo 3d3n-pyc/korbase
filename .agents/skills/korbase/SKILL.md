@@ -43,7 +43,7 @@ class Book(msgspec.Struct):
     title: str
 ```
 
-A `Rel("fk_field")` field is not a column: it holds related rows filled by
+A `Rel(fk="author_id")` field is not a column: it holds related rows filled by
 `.load(...)`. Put `Rel` on the side that names the foreign key column.
 
 ## Queries
@@ -174,8 +174,10 @@ be `None`: `run` raises. Use `.where(col=None)` or `.is_null()`.
 `select(Author).load(cols(Author).books)` runs one extra query per
 relation (not one per row) and fills the field. Loads work both ways
 (one-to-many and many-to-one), on `first` too, and inside transactions.
-Composite primary keys are not supported by `.load`. To get two tables side
-by side in one query, use a join (see Queries) instead of `.load`.
+Composite primary keys work too: `Rel(fk=("org_id", "user_id"))` takes one
+field name per key column, and a tuple of the wrong length raises
+`KorbaseError`. To get two tables side by side in one query, use a join (see
+Queries) instead of `.load`.
 
 ## Transactions and raw SQL
 

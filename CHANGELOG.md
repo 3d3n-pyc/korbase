@@ -9,12 +9,14 @@
 - Upsert clashes: `upsert(M).on_conflict(...).set(n=c.n + excluded(M).n)` chooses the columns a clash updates, with `excluded(M)` for the row that failed to insert, and `.do_nothing()` keeps the existing row (the replacement for `INSERT OR IGNORE`). `KorbaseError` for `set()` with no columns, a column of another table or an unknown column, and for `do_nothing()` with `set()`. No upgrade needed. See `docs/queries.md`.
 - Expression indexes: `Index("lower(username)", unique=True)` or `Index("org_id", "lower(email)")` index `lower()` or `upper()` of one column, for case-insensitive uniqueness. Other expressions raise `KorbaseError`. On SQLite, a table rebuild does not keep a hand-made expression index: `make` flags it for review so you recreate it. No upgrade needed. See `docs/models.md` and `docs/migrations.md`.
 - Row locks: `select(M).where(...).for_update()` locks the rows it reads until the transaction ends. `skip_locked=True` skips rows another transaction holds (for job queues), and `nowait=True` raises `DatabaseBusy` at once. `KorbaseError` with `distinct()`, aggregates or `group_by()`. On SQLite the clause is left out. See `docs/transactions.md`.
+- `.load()` on composite primary keys: `Rel(fk=("org_id", "user_id"))` matches a key of several columns, for one-to-many and many-to-one relations. A tuple of the wrong length raises `KorbaseError`. No upgrade needed. See `docs/relations.md`.
 - Recursive queries: `recursive(Model, "tree", base=select(M).where(...), step=lambda t: select(M).join(t, on=...))` makes a `WITH RECURSIVE` CTE, and `cte(Model, "name", select(M).where(...))` a plain `WITH`. `select(tree)`, `cols(tree)`, `join(tree, on=...)` and `in_()` work with them. `KorbaseError` for a base or step that is not a plain `select(Model)`, and for a step that does not read its own CTE. No upgrade needed. See `docs/queries.md`.
 
 ### Changed
 
 - `select().where()` raises `KorbaseError` for a condition that uses a column of a table that is not in the query, such as `cols(Account).id` in `select(Follow)`. Before, it built invalid SQL. To update: add the table with `join()` (with `on=`), or move the condition into `exists()` or `in_()`.
 - Faster SQLite queries. Each connection now has its own worker thread, and a query no longer goes through a thread pool. Row builders are cached per query, and parameters are encoded in one pass. korbase's time over raw `sqlite3` drops by about half for a primary-key lookup, about a quarter for a single insert or a 100-row select, about 15% for an aggregate and about 10% for a 1000-row bulk insert (median of 3 runs, Python 3.14; 3.14t is similar). Postgres is unchanged or slightly faster. No upgrade needed.
+- `Rel(fk_field=...)` is now `Rel(fk=...)`. The value is a string, or a tuple of field names for a composite key. To update: rename `fk_field=` to `fk=` (a positional `Rel("post_id")` keeps working).
 
 ### Fixed
 
