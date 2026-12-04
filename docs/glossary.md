@@ -22,7 +22,7 @@ In korbase: every query method is async, so you write `await db.run(...)`. See [
 
 ## Backend
 
-The part that talks to the database. korbase does not speak to Postgres itself. It asks a driver to do it, and the driver is the backend. The default is asyncpg for Postgres. A `sqlite:` DSN uses a backend built on the standard library `sqlite3` module.
+The part that talks to the database. korbase does not speak to Postgres itself. It asks a driver to do it, and the driver is the backend. The default is asyncpg for Postgres, and a `postgresql+korpg://` DSN picks korpg instead. A `sqlite:` DSN uses a backend built on the standard library `sqlite3` module.
 
 In korbase: the DSN picks the backend, and `Database.connect(dsn, backend=...)` overrides it. See [Connect and close](transactions.md#connect-and-close).
 
@@ -84,7 +84,7 @@ In korbase: the stopped one raises `DatabaseBusy`, and you retry the whole trans
 
 The library that speaks a database's own network protocol. Your code calls the driver, and the driver talks to the server.
 
-In korbase: asyncpg for Postgres, and the standard library `sqlite3` module for SQLite. See [Connect and close](transactions.md#connect-and-close).
+In korbase: asyncpg or korpg for Postgres, and the standard library `sqlite3` module for SQLite. See [Connect and close](transactions.md#connect-and-close).
 
 ## DSN
 
