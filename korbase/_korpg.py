@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import functools
 from collections.abc import Callable, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, suppress
 from types import CoroutineType
 from typing import Any, ParamSpec, TypeVar
 
-from korbase._backend import M, RowBuilder
+from korbase._backend import M, Pool, RowBuilder
 from korbase._errors import (
     CheckViolation,
     ConnectionFailed,
@@ -17,11 +17,15 @@ from korbase._errors import (
     DatabaseError,
     ForeignKeyViolation,
     IntegrityError,
+    KorbaseError,
     NotNullViolation,
     UniqueViolation,
 )
 
-__all__ = ["KorpgConn"]
+__all__ = ["KorpgBackend", "KorpgConn"]
+
+_CLOSE_TIMEOUT = 10.0  # seconds `close()` waits for borrowed connections before closing them
+_MAX_SIZE = 10  # same default as asyncpg's pool
 
 _P = ParamSpec("_P")
 _T = TypeVar("_T")
@@ -180,3 +184,113 @@ class KorpgConn:
     def transaction(self) -> AbstractAsyncContextManager[None]:
         """Open a transaction, or a savepoint when one is already open."""
         return _Transaction(self)
+
+
+class _KorpgPool:
+    """A `Pool` of lazily opened korpg connections, at most `max_size` at once."""
+
+    def __init__(self, dsn: str, max_size: int, opts: dict[str, Any]) -> None:
+        """Remember how to open connections; none is opened yet."""
+        self._dsn = dsn
+        self._opts = opts
+        self._slots = asyncio.Semaphore(max_size)
+        self._idle: list[KorpgConn] = []
+        self._busy: set[KorpgConn] = set()
+        self._idle_again = asyncio.Event()
+        self._idle_again.set()
+        self._closed = False
+
+    def acquire(self) -> AbstractAsyncContextManager[KorpgConn]:
+        """Borrow a connection; wait when all of them are busy."""
+        return _Acquire(self)
+
+    async def _take(self) -> KorpgConn:
+        """Wait for a free slot, then reuse an idle connection or open a new one."""
+        if self._closed:
+            raise ConnectionFailed("the pool is closed")
+        await self._slots.acquire()
+        try:
+            if self._closed:
+                raise ConnectionFailed("the pool is closed")
+            conn = self._idle.pop() if self._idle else await self._open()
+        except BaseException:
+            self._slots.release()
+            raise
+        self._busy.add(conn)
+        self._idle_again.clear()
+        return conn
+
+    async def _open(self) -> KorpgConn:
+        """Open one new connection."""
+        import korpg
+
+        return KorpgConn(await korpg.connect(self._dsn, **self._opts))
+
+    async def _give_back(self, conn: KorpgConn, drop: bool) -> None:
+        """Return `conn` to the pool, or close it when it cannot be reused."""
+        self._busy.discard(conn)
+        reusable = not (drop or self._closed or conn._depth or conn._conn.is_closed())
+        if reusable:
+            self._idle.append(conn)
+        if not self._busy:
+            self._idle_again.set()
+        self._slots.release()
+        if not reusable:
+            await _close_quietly(conn)
+
+    async def close(self) -> None:
+        """Close the pool; close connections still borrowed after ten seconds."""
+        self._closed = True
+        idle, self._idle = self._idle, []
+        for conn in idle:
+            await _close_quietly(conn)
+        try:
+            await asyncio.wait_for(self._idle_again.wait(), _CLOSE_TIMEOUT)
+        except asyncio.TimeoutError:
+            for conn in list(self._busy):
+                await _close_quietly(conn)
+
+
+async def _close_quietly(conn: KorpgConn) -> None:
+    """Close a connection, ignoring errors: it is being thrown away."""
+    with suppress(Exception):
+        await conn._conn.close()
+
+
+class _Acquire:
+    """Async context manager that yields a pooled connection."""
+
+    def __init__(self, pool: _KorpgPool) -> None:
+        """Remember the pool to borrow from."""
+        self._pool = pool
+        self._conn: KorpgConn | None = None
+
+    @_translated
+    async def __aenter__(self) -> KorpgConn:
+        """Borrow a connection."""
+        self._conn = await self._pool._take()
+        return self._conn
+
+    async def __aexit__(self, exc_type: Any, exc: BaseException | None, tb: Any) -> None:
+        """Give the connection back; one cancelled mid-query is closed, never reused."""
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            cancelled = exc is not None and not isinstance(exc, Exception)
+            await self._pool._give_back(conn, cancelled)
+
+
+class KorpgBackend:
+    """Backend on `korpg`. Install `korbase[korpg]` to use it."""
+
+    @_translated
+    async def connect(self, dsn: str, **opts: Any) -> Pool:
+        """Create a pool; `max_size` sets its size, the other `opts` go to `korpg.connect`."""
+        try:
+            import korpg  # noqa: F401
+        except ImportError:
+            raise KorbaseError("korpg is not installed: install `korbase[korpg]`") from None
+        max_size = opts.pop("max_size", _MAX_SIZE)
+        opts.pop("min_size", None)  # connections are opened lazily
+        if not isinstance(max_size, int) or max_size < 1:
+            raise KorbaseError("max_size must be a positive integer")
+        return _KorpgPool(dsn.replace("+korpg:", ":", 1), max_size, opts)  # type: ignore[return-value]

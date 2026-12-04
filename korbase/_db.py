@@ -129,6 +129,10 @@ def _by_name(model: type, names: Sequence[str], validate: bool, dialect: Dialect
 def _backend_for(dsn: str) -> Backend:
     """Return the backend for the scheme of `dsn`; the DSN is never shown in errors."""
     scheme = dsn.split(":", 1)[0].lower() if ":" in dsn else ""
+    if scheme in ("postgresql+korpg", "postgres+korpg"):
+        from korbase._korpg import KorpgBackend
+
+        return KorpgBackend()
     if scheme in ("postgresql", "postgres"):
         from korbase._asyncpg import AsyncpgBackend
 
@@ -292,7 +296,8 @@ class Database(_Runner):
         """Open a pool on `dsn`. `validate=True` checks every row against its model.
 
         Without `backend`, the DSN scheme picks it: `postgresql://` or
-        `postgres://` for Postgres, `sqlite:` for SQLite.
+        `postgres://` for Postgres (asyncpg), `postgresql+korpg://` for
+        Postgres on korpg, `sqlite:` for SQLite.
         """
         if backend is None:
             backend = _backend_for(dsn)
