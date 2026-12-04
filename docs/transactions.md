@@ -47,7 +47,7 @@ This creates a table, then inserts a user and renames it inside one transaction.
 
 ## Connect and close
 
-- `Database.connect(dsn)` opens the pool. A `postgresql://` DSN uses asyncpg, installed with `pip install --pre "korbase[asyncpg]"`. A `postgresql+korpg://` DSN uses korpg: see [Choose a Postgres driver](#choose-a-postgres-driver). A `sqlite:` DSN uses the standard library `sqlite3` module and needs nothing more (see [SQLite](sqlite.md)). Pass `backend=` to use another [backend](glossary.md#backend).
+- `Database.connect(dsn)` opens the pool. A `postgresql://` DSN uses asyncpg, installed with `pip install "korbase[asyncpg]"`. A `postgresql+korpg://` DSN uses korpg: see [Choose a Postgres driver](#choose-a-postgres-driver). A `sqlite:` DSN uses the standard library `sqlite3` module and needs nothing more (see [SQLite](sqlite.md)). Pass `backend=` to use another [backend](glossary.md#backend).
 - Extra keyword arguments go to the backend. With asyncpg they go to `asyncpg.create_pool`, for example `min_size=1, max_size=10`. With korpg, `max_size=` sets the pool size. With SQLite they are `size=` and `busy_timeout_ms=`.
 - `validate=True` checks every row against its model with msgspec. It is off by default.
 - `await db.close()` closes the pool. `async with await Database.connect(dsn) as db:` closes it on exit.
@@ -58,8 +58,8 @@ korbase can talk to Postgres through two [drivers](glossary.md#driver): asyncpg,
 
 | DSN starts with | Driver | Install |
 | --- | --- | --- |
-| `postgresql://` or `postgres://` | asyncpg | `pip install --pre "korbase[asyncpg]"` |
-| `postgresql+korpg://` or `postgres+korpg://` | korpg | `pip install --pre "korbase[korpg]"` |
+| `postgresql://` or `postgres://` | asyncpg | `pip install "korbase[asyncpg]"` |
+| `postgresql+korpg://` or `postgres+korpg://` | korpg | `pip install "korbase[korpg]"` |
 
 ```python
 db = await Database.connect("postgresql+korpg://user:pw@localhost/mydb", max_size=5)

@@ -61,22 +61,21 @@ New to all of this? The [tutorial](tutorial.md) starts from zero.
 
 ## Status
 
-Alpha. The API may change before 1.0, with no deprecation step. Each
-change is in the changelog, with how to update.
+korbase follows 0.x semantic versioning: a minor release (0.2) may break the API, and the CHANGELOG says how to update. Patch releases (0.1.x) only fix bugs.
 
 ## Install
 
-Python 3.10 and later. Only alphas exist for now, so pass `--pre`. For
+Python 3.10 and later. For
 Postgres, with the asyncpg driver:
 
 ```sh
-pip install --pre "korbase[asyncpg]" msgspec
+pip install "korbase[asyncpg]" msgspec
 ```
 
 For SQLite, which needs no driver:
 
 ```sh
-pip install --pre korbase msgspec
+pip install korbase msgspec
 ```
 
 ## Key ideas

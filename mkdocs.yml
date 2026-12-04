@@ -56,9 +56,9 @@ plugins:
         models are msgspec Structs, dataclasses or TypedDicts; queries compile
         once to SQL with parameters; migrations are reviewed SQL files.
         Drivers: asyncpg for Postgres, the standard library for SQLite.
-        Python 3.10 to 3.14. Alpha, so install with `--pre`:
-        `pip install --pre "korbase[asyncpg]"` for Postgres, or
-        `pip install --pre korbase` for SQLite. The API may still change.
+        Python 3.10 to 3.14. Install with
+        `pip install "korbase[asyncpg]"` for Postgres, or
+        `pip install korbase` for SQLite. The API may change in minor releases.
       full_output: llms-full.txt
       sections:
         Start:

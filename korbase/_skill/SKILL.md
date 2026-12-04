@@ -6,11 +6,11 @@ description: Write Postgres and SQLite data access with korbase, the async ORM b
 # korbase
 
 korbase is an async ORM for Postgres and SQLite: models are plain classes,
-queries are immutable builders. Python 3.10 or later. It is Alpha: the API
-can change before 1.0, so check `korbase.__version__`.
+queries are immutable builders. Python 3.10 or later. It follows 0.x semantic
+versioning: a minor release may break the API (see the CHANGELOG).
 
-Only alphas exist, so install with `--pre`: `pip install --pre
-"korbase[asyncpg]" msgspec` (Postgres) or `pip install --pre korbase`
+Install with `pip install
+"korbase[asyncpg]" msgspec` (Postgres) or `pip install korbase`
 (SQLite). Add the `korvex` extra for a Korvex app.
 
 ## Models
