@@ -8,7 +8,7 @@ import re
 import sys
 import types
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Union
 
@@ -180,9 +180,13 @@ class Index:
 
 @dataclass(frozen=True)
 class Rel:
-    """Marks a field as a relation, not a column."""
+    """Marks a field as a relation, not a column.
 
-    fk_field: str
+    `fk` names the foreign key field: a string, or a tuple of strings when the
+    key has several columns (a composite primary key on the other side).
+    """
+
+    fk: str | tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -206,7 +210,7 @@ class RelMeta:
 
     name: str
     target: Any
-    fk_field: str
+    fk: tuple[str, ...]
     many: bool
     owner: Any = None
     _cache: list[Any] = dataclasses.field(default_factory=list, repr=False, compare=False)
@@ -280,11 +284,26 @@ def _strip_optional(tp: Any) -> tuple[Any, bool]:
     return tp, False
 
 
+def _fk_tuple(name: str, fk: Any) -> tuple[str, ...]:
+    """Return the foreign key field names of a `Rel` as a non-empty tuple of strings."""
+    names = (fk,) if isinstance(fk, str) else tuple(fk) if isinstance(fk, (tuple, list)) else ()
+    if not names or not all(isinstance(n, str) for n in names):
+        raise KorbaseError(f"relation {name!r}: fk must be a field name or a tuple of field names")
+    return names
+
+
+def check_fk_arity(rel_name: str, fk: tuple[str, ...], pk: Sequence[str]) -> None:
+    """Raise `KorbaseError` if a composite `fk` does not have one field per key column."""
+    if len(fk) > 1 and len(fk) != len(pk):
+        raise KorbaseError(f"relation {rel_name!r}: fk has {len(fk)} fields but the key has {len(pk)} columns")
+
+
 def _relation(model: type, name: str, tp: Any, rel: Rel) -> RelMeta:
     """Build a `RelMeta` from a relation field's type."""
+    fk = _fk_tuple(name, rel.fk)
     if typing.get_origin(tp) is list:
-        return RelMeta(name, typing.get_args(tp)[0], rel.fk_field, True, model)
-    return RelMeta(name, tp, rel.fk_field, False, model)
+        return RelMeta(name, typing.get_args(tp)[0], fk, True, model)
+    return RelMeta(name, tp, fk, False, model)
 
 
 def _hints(model: type) -> dict[str, Any]:
@@ -383,6 +402,18 @@ def _check_names(table_name: str, columns: list[ColumnMeta], indexes: tuple[Inde
             constraint_name(table_name, "idx", index.columns)
 
 
+def _check_relations(columns: list[ColumnMeta], relations: list[RelMeta]) -> None:
+    """Raise `KorbaseError` if a relation names a missing field or a wrong key length."""
+    known = {c.name for c in columns}
+    pk = [c.name for c in columns if c.pk]
+    for rel in relations:
+        missing = [f for f in rel.fk if f not in known]
+        if not rel.many and missing:
+            raise KorbaseError(f"relation {rel.name!r} points to missing field {missing[0]!r}")
+        if rel.many:
+            check_fk_arity(rel.name, rel.fk, pk)
+
+
 def _check(
     table_name: str,
     columns: list[ColumnMeta],
@@ -393,9 +424,7 @@ def _check(
     known = {c.name for c in columns}
     if not any(c.pk for c in columns):
         raise KorbaseError(f"table {table_name!r} has no primary key")
-    for rel in relations:
-        if not rel.many and rel.fk_field not in known:
-            raise KorbaseError(f"relation {rel.name!r} points to missing field {rel.fk_field!r}")
+    _check_relations(columns, relations)
     for index in indexes:
         if not index.columns:
             raise KorbaseError("an Index needs at least one column")
