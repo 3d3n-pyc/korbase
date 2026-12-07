@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Docs
+
+- The documentation site is built with Zensical instead of MkDocs Material. Build it with `uv run --group docs zensical build --strict --clean` (output in `target/site`).
+
 ## 0.1.0
 
 First stable release. Since the last alpha, korbase adds subqueries, CASE expressions, CTEs (including recursive ones), DISTINCT, SQL functions, expression indexes, row locks, upsert, loading by composite key, date arithmetic and the korpg driver for Postgres, and fixes the issues found by the security review. Details below.
