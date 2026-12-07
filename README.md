@@ -1,5 +1,7 @@
 # korbase
 
+[![CybeDefend: SHIP](https://www.cybedefend.com/badge/ship.svg)](https://www.cybedefend.com/badge)
+
 An async ORM for Postgres and SQLite, built the Korvex way. It is pure Python.
 Models are msgspec Structs, dataclasses or TypedDicts. The Postgres driver is
 asyncpg or korpg. It has SQL migrations, written for you and applied after review.

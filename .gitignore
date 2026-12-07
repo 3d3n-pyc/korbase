@@ -7,3 +7,8 @@ dist/
 .pytest_cache/
 .ruff_cache/
 .pyright/
+
+# CybeDefend audit state (config, reports), rebuilt by each run
+/.cybedefend/
+# Docs build output
+/target/

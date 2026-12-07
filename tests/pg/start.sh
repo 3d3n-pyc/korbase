@@ -21,14 +21,18 @@ elif [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" != "true" ]; then
     docker start "$NAME" >/dev/null
 fi
 
-# Wait up to 60 seconds for the server to accept connections.
+# Wait up to 60 seconds for the server to accept connections. Check over
+# TCP: during its first start the image runs a temporary server on the Unix
+# socket only, which stops before the real one starts.
+ready=
 for _ in $(seq 1 60); do
-    if docker exec "$NAME" pg_isready -U korbase -d korbase >/dev/null 2>&1; then
+    if docker exec "$NAME" pg_isready -h 127.0.0.1 -U korbase -d korbase >/dev/null 2>&1; then
+        ready=1
         break
     fi
     sleep 1
 done
-if ! docker exec "$NAME" pg_isready -U korbase -d korbase >/dev/null 2>&1; then
+if [ -z "$ready" ]; then
     echo "Postgres in container $NAME is not ready after 60 seconds." >&2
     exit 1
 fi
