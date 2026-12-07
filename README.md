@@ -1,10 +1,31 @@
-# korbase
+<div align="center">
 
-[![CybeDefend: SHIP](https://www.cybedefend.com/badge/ship.svg)](https://www.cybedefend.com/badge)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/3d3n-pyc/korbase/main/docs/assets/banner-dark.svg">
+  <img alt="korbase" src="https://raw.githubusercontent.com/3d3n-pyc/korbase/main/docs/assets/banner-light.svg" width="380">
+</picture>
 
-An async ORM for Postgres and SQLite, built the Korvex way. It is pure Python.
-Models are msgspec Structs, dataclasses or TypedDicts. The Postgres driver is
-asyncpg or korpg. It has SQL migrations, written for you and applied after review.
+*An async ORM for Postgres and SQLite, built the Korvex way.*
+
+[![PyPI](https://img.shields.io/pypi/v/korbase.svg)](https://pypi.org/project/korbase/)
+[![Python versions](https://img.shields.io/pypi/pyversions/korbase.svg)](https://pypi.org/project/korbase/)
+[![CI](https://github.com/3d3n-pyc/korbase/actions/workflows/ci.yml/badge.svg)](https://github.com/3d3n-pyc/korbase/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/3d3n-pyc/korbase/blob/main/LICENSE)
+
+<a href="https://www.cybedefend.com/badge"><img src="https://www.cybedefend.com/badge/ship.svg" alt="CybeDefend: SHIP" height="36"></a>
+
+<p>
+  <a href="#install">Install</a> ·
+  <a href="#example">Example</a> ·
+  <a href="#docs">Docs</a> ·
+  <a href="#status">Status</a> ·
+  <a href="#tests">Tests</a>
+</p>
+
+</div>
+
+korbase is pure Python. Models are msgspec Structs, dataclasses or TypedDicts.
+The Postgres driver is asyncpg or korpg. It has SQL migrations, written for you and applied after review.
 
 Python 3.10 and later. korbase follows 0.x semantic versioning: a minor release (0.2) may break the API, and the CHANGELOG says how to update. Patch releases (0.1.x) only fix bugs.
 
