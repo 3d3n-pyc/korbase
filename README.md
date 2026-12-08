@@ -15,19 +15,59 @@
 <a href="https://www.cybedefend.com/badge"><img src="https://www.cybedefend.com/badge/ship.svg" alt="CybeDefend: SHIP" height="36"></a>
 
 <p>
+  <a href="#why-korbase">Why korbase</a> ·
   <a href="#install">Install</a> ·
-  <a href="#example">Example</a> ·
-  <a href="#docs">Docs</a> ·
-  <a href="#status">Status</a> ·
-  <a href="#tests">Tests</a>
+  <a href="#a-longer-example">Example</a> ·
+  <a href="#the-guide">Guide</a> ·
+  <a href="#contributing">Contributing</a> ·
+  <a href="#license">License</a>
 </p>
 
 </div>
 
-korbase is pure Python. Models are msgspec Structs, dataclasses or TypedDicts.
-The Postgres driver is asyncpg or korpg. It has SQL migrations, written for you and applied after review.
+```sh
+pip install korbase
+```
 
-Python 3.10 and later. korbase follows 0.x semantic versioning: a minor release (0.2) may break the API, and the CHANGELOG says how to update. Patch releases (0.1.x) only fix bugs.
+```python
+import asyncio
+from dataclasses import dataclass
+from typing import Annotated
+
+from korbase import PK, Database, insert, select, table
+
+
+@table("users")
+@dataclass
+class User:
+    id: Annotated[int, PK()]
+    name: str
+
+
+async def main() -> None:
+    async with await Database.connect("sqlite::memory:") as db:
+        await db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+        await db.run(insert(User).values(name="Ada"))
+        print(await db.run(select(User).where(name="Ada")))  # [User(id=1, name='Ada')]
+
+
+asyncio.run(main())
+```
+
+## Why korbase
+
+An async ORM for Postgres and SQLite, built the Korvex way.
+
+- **Pure Python.** No extension to build, and nothing to start for SQLite.
+- **Your own models.** Tables are msgspec Structs, dataclasses or TypedDicts.
+- **Your choice of driver.** asyncpg or korpg for Postgres, the standard
+  library for SQLite.
+- **Migrations written for you.** SQL files, applied after review.
+- **Made for Korvex.** It plugs into a Korvex app.
+
+Python 3.10 and later. korbase follows 0.x semantic versioning: a minor
+release (0.2) may break the API, and the CHANGELOG says how to update. Patch
+releases (0.1.x) only fix bugs.
 
 ## Install
 
@@ -35,10 +75,11 @@ Python 3.10 and later. korbase follows 0.x semantic versioning: a minor release 
 pip install "korbase[asyncpg]"
 ```
 
-To use the korpg driver instead, install `korbase[korpg]` and start the DSN with
-`postgresql+korpg://`. SQLite needs no extra. Documentation: https://3d3n-pyc.github.io/korbase/
+To use the korpg driver instead, install `korbase[korpg]` and start the DSN
+with `postgresql+korpg://`. SQLite needs no extra. For the Korvex
+integration, install `korbase[korvex]`.
 
-## Example
+## A longer example
 
 This runs on a scratch database. The first statement drops the tables
 `users` and `posts`.
@@ -91,28 +132,36 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-## Docs
+## The guide
 
-The guide is in `docs/` in the repository. Start with
-[`docs/tutorial.md`](docs/tutorial.md): it builds a small blog database
-with migrations, from zero. The docs site is at
-https://3d3n-pyc.github.io/korbase/, with `llms.txt` for AI assistants.
+The guide is at https://3d3n-pyc.github.io/korbase/, with `llms.txt` for AI assistants.
 
-## Status
+- [Home](https://3d3n-pyc.github.io/korbase/): What korbase is, and a first app.
+- [Tutorial](https://3d3n-pyc.github.io/korbase/tutorial/): Your first table and queries, step by step.
+- [Models](https://3d3n-pyc.github.io/korbase/models/): Tables as msgspec Structs, dataclasses or TypedDicts, keys, defaults, indexes.
+- [Queries](https://3d3n-pyc.github.io/korbase/queries/): select, insert, update, delete, upsert, and how they compile to SQL.
+- [Relations](https://3d3n-pyc.github.io/korbase/relations/): Foreign keys, relations and how to load them.
+- [Transactions and raw SQL](https://3d3n-pyc.github.io/korbase/transactions/): Transactions, and raw SQL with parameters.
+- [Errors](https://3d3n-pyc.github.io/korbase/errors/): The exceptions korbase raises, constraint names, retrying a busy database.
+- [Migrations](https://3d3n-pyc.github.io/korbase/migrations/): Reviewed SQL migration files, make and apply.
+- [Korvex integration](https://3d3n-pyc.github.io/korbase/korvex/): Plugging korbase into a Korvex app.
+- [SQLite](https://3d3n-pyc.github.io/korbase/sqlite/): The SQLite backend: DSN, stored values, locking, table rebuilds.
+- [Testing](https://3d3n-pyc.github.io/korbase/testing/): Testing against a real Postgres database.
+- [Glossary](https://3d3n-pyc.github.io/korbase/glossary/): Plain-words definitions of the terms used in the guide.
+- [Reference](https://3d3n-pyc.github.io/korbase/reference/korbase/): The API reference for `korbase`.
+- [Benchmarks](https://3d3n-pyc.github.io/korbase/benchmarks/): Benchmarks.
+- [For AI assistants](https://3d3n-pyc.github.io/korbase/ai/): llms.txt, the agent skill, AGENTS.md.
 
-Working today: models, queries, transactions, relations loaded with
-`.load()`, the Korvex integration (`pip install "korbase[korvex]"`) and
-SQL migrations with `python -m korbase.migrate`. SQLite works through the
-standard library, with a `sqlite:///app.db` DSN: see [`docs/sqlite.md`](docs/sqlite.md).
-Postgres works through asyncpg, or through korpg with a `postgresql+korpg://` DSN:
-see [`docs/transactions.md`](docs/transactions.md#choose-a-postgres-driver).
-
-## Tests
+## Contributing
 
 ```sh
 eval "$(bash tests/pg/start.sh | grep '^export')"   # Postgres in Docker, port 55433
 uv run pytest
 ```
 
-Contributor rules are in [AGENTS.md](AGENTS.md). Changes are listed in
-[CHANGELOG.md](CHANGELOG.md).
+- [AGENTS.md](https://github.com/3d3n-pyc/korbase/blob/main/AGENTS.md): the contributor rules.
+- [CHANGELOG.md](https://github.com/3d3n-pyc/korbase/blob/main/CHANGELOG.md): the changes, release by release.
+
+## License
+
+MIT. See [LICENSE](https://github.com/3d3n-pyc/korbase/blob/main/LICENSE).
